@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func main() {
         Trial.began = ProcessInfo.processInfo.systemUptime
         Command.runIfAsked()
@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.sizingOptions = []
         window.contentView = host
         window.center()
+        window.delegate = self
         self.window = window
 
         if trial.isOn {
@@ -59,12 +60,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trial.finish(state, window)
         } else {
             window.setFrameAutosaveName("DotkitWindow")
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            // The shortcut, and the place in the menu bar.
+            let quick = QuickWay.shared
+            HotKey.shared.pressed = { [weak self] in self?.toggle() }
+            quick.bar.open = { [weak self] id in
+                if let id { self?.state.show(id) } else { self?.state.summon() }
+                self?.present()
+            }
+            quick.bar.settings = { [weak self] in self?.openSettings(nil) }
+            quick.bar.drop = { [weak self] urls in
+                self?.state.hold(urls)
+                self?.present()
+            }
+            quick.bar.recent = { [weak self] in self?.state.recent ?? [] }
+            quick.start()
+            // Opened by macOS at login, it waits in the menu bar with no window.
+            if AtLogin.startedThisLaunch, quick.menuBar {
+                NSApp.setActivationPolicy(.accessory)
+            } else {
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// With a place in the menu bar, closing the window leaves Dotkit ready there. Without, it quits.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        trial.isOn || !QuickWay.shared.menuBar
+    }
+
+    /// Once the window is closed Dotkit leaves the Dock too, and lives in the menu bar alone.
+    func windowWillClose(_ notification: Notification) {
+        guard !trial.isOn, QuickWay.shared.menuBar else { return }
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { present() }
+        return true
+    }
+
+    /// Brings the window to the front, and Dotkit back into the Dock.
+    private func present() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// What the shortcut does: brings the window up ready to type in, or puts it away if it is
+    /// already in front.
+    private func toggle() {
+        if let window, window.isVisible, window.isKeyWindow, NSApp.isActive {
+            window.performClose(nil)
+        } else {
+            state.summon()
+            present()
+        }
+    }
+
+    @objc private func openSettings(_ sender: Any?) {
+        state.showSettings(true)
+        present()
+    }
 
     /// A screen recording under way is finished off before the app goes, so that its file plays.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -76,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Files dropped on the app's icon are held on the home page until a tool is picked.
     func application(_ application: NSApplication, open urls: [URL]) {
         state.hold(urls.filter(\.isFileURL))
-        window?.makeKeyAndOrderFront(nil)
+        if trial.isOn { window?.makeKeyAndOrderFront(nil) } else { present() }
     }
 
     @objc private func goHome(_ sender: Any?) {
@@ -107,6 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let app = NSMenu()
         app.addItem(withTitle: "About \(Look.name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
+        settings.target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide \(Look.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let others = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -168,7 +228,10 @@ struct Root: View {
                 .opacity(0.42)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-            if let id = state.open, let tool = Catalog.tool(id) {
+            if state.settings {
+                SettingsPage(state: state)
+                    .transition(.opacity.combined(with: .offset(y: 10)))
+            } else if let id = state.open, let tool = Catalog.tool(id) {
                 ToolScreen(tool: tool, state: state)
                     .id(id)
                     .transition(.opacity.combined(with: .offset(y: 10)))
@@ -198,6 +261,7 @@ struct Root: View {
 ///   DOTKIT_RUN=1               press the tool's button
 ///   DOTKIT_OUTPUT=<folder>     where new files go, instead of the folder in Downloads
 ///   DOTKIT_HOLD=<seconds>      keep the window up that long before the picture, to measure the app at rest
+///   DOTKIT_SETTINGS=1          open the Settings page (DOTKIT_KEYS_RECORD=1 shows it waiting for new keys)
 ///   DOTKIT_PART=<number>       take the picture part of the way through a job, once that many files are done
 ///   DOTKIT_STOP=1              with DOTKIT_PART: press Stop at that point instead, and take the picture after
 ///   DOTKIT_DEMO=1              show made-up apps and login items instead of this Mac's own
@@ -226,6 +290,7 @@ struct Trial {
         if env["DOTKIT_OPEN"] == nil, !Trial.files.isEmpty { state.hold(Trial.files) }
         if let id = env["DOTKIT_POINT"] { state.pointed = id }
         if let tab = env["DOTKIT_TAB"] { state.shelf = ToolGroup(rawValue: tab) }
+        if env["DOTKIT_SETTINGS"] != nil { state.showSettings(true) }
         guard let id = env["DOTKIT_OPEN"], let tool = Catalog.tool(id) else { return }
         state.open = id
         let changes = (env["DOTKIT_SET"] ?? "").split(separator: ",").compactMap { pair -> (String, String)? in

@@ -17,7 +17,19 @@ struct Home: View {
         let shown = state.shelf.map { shelf in pool.filter { $0.info.group == shelf } } ?? pool
         VStack(spacing: 14) {
             DotDisplay(text: headline(pointed, shown.count), color: pointed?.info.group.color ?? state.shelf?.color ?? 0xE8E9EE)
-            if state.held.isEmpty { search(first: shown.first) } else { holding }
+            HStack(spacing: 10) {
+                if state.held.isEmpty { search(first: shown.first) } else { holding }
+                Button { state.showSettings(true) } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Ink.secondary)
+                        .frame(width: 46, height: 46)
+                        .panel(radius: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(Press())
+                .help("Settings")
+            }
             ShelfTabs(picked: $state.shelf, pool: pool)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
@@ -49,6 +61,7 @@ struct Home: View {
         }
         .padding(.horizontal, 28)
         .onAppear { searching = true }
+        .onChange(of: state.focus) { _ in searching = true }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             Dropped.urls(from: providers) { state.hold($0) }
             return true

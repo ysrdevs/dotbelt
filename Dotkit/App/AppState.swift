@@ -6,6 +6,24 @@ import UniformTypeIdentifiers
 final class AppState: ObservableObject {
     /// The id of the tool on screen. Nil is the home page.
     @Published var open: String?
+    /// True while the Settings page is on screen instead.
+    @Published private(set) var settings = false
+    /// Goes up by one each time the search box should take the typing again.
+    @Published private(set) var focus = 0
+
+    func showSettings(_ on: Bool) {
+        withAnimation(.easeOut(duration: 0.2)) { settings = on }
+    }
+
+    /// Brings the first page up ready for a tool's name to be typed, as the shortcut does. A tool
+    /// that is in the middle of a job is left on screen.
+    func summon() {
+        if let id = open, let tool = Catalog.tool(id) as? FileTool, case .working = files(tool).phase { return }
+        if settings { settings = false }
+        if open != nil { show(nil) }
+        if held.isEmpty { query = "" }
+        focus += 1
+    }
     @Published var query = "" {
         didSet { settle(wasLooking: !held.isEmpty || !AppState.blank(oldValue)) }
     }
@@ -68,6 +86,7 @@ final class AppState: ObservableObject {
 
     func hold(_ urls: [URL]) {
         held = urls
+        if !urls.isEmpty, settings { settings = false }
         if !urls.isEmpty, open != nil { show(nil) }
     }
 
@@ -122,6 +141,7 @@ final class AppState: ObservableObject {
             }
         }
         pointed = nil
+        if settings { settings = false }
         withAnimation(.easeOut(duration: 0.2)) { open = id }
     }
 }
