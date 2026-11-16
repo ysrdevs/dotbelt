@@ -1,5 +1,5 @@
+import Accelerate
 import AppKit
-import CoreImage
 
 /// Everything dotted in the app is a picture made here: a grid of round lights, each with its own
 /// brightness, and a soft glow under the lit ones. Pictures are made once and kept.
@@ -24,7 +24,6 @@ enum DotArt {
     static let restLevel = 0.085
 
     private static let kept = NSCache<NSString, CGImage>()
-    private static let blurrer = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// The picture for `spec` at `scale` pixels to a point. It is `margin` dots bigger than the grid on
@@ -78,13 +77,9 @@ enum DotArt {
                     soft.fill(cell(column, row))
                 }
             }
-            if let squares = soft.makeImage() {
-                let blurred = CIImage(cgImage: squares)
-                    .applyingGaussianBlur(sigma: Double(step) * 0.75)
-                    .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
-                if let glow = blurrer.createCGImage(blurred, from: blurred.extent, format: .RGBA8, colorSpace: space) {
-                    picture.draw(glow, in: CGRect(x: 0, y: 0, width: width, height: height))
-                }
+            soften(soft, by: Double(step) * 0.75)
+            if let glow = soft.makeImage() {
+                picture.draw(glow, in: CGRect(x: 0, y: 0, width: width, height: height))
             }
         }
 
@@ -109,6 +104,25 @@ enum DotArt {
             }
         }
         return picture.makeImage()!
+    }
+
+    /// Blurs what is drawn on a canvas, in place. Three passes of a plain average come out as near to
+    /// a true soft blur as the eye can tell, and are done on the processor in next to no memory. The
+    /// graphics chip's blur cost hundreds of megabytes just to start up.
+    private static func soften(_ canvas: CGContext, by spread: Double) {
+        guard let data = canvas.data else { return }
+        var side = UInt32((spread * spread * 4 + 1).squareRoot().rounded())
+        if side % 2 == 0 { side += 1 }
+        let bytes = canvas.bytesPerRow * canvas.height
+        guard side >= 3, let spare = malloc(bytes) else { return }
+        defer { free(spare) }
+        var here = vImage_Buffer(data: data, height: vImagePixelCount(canvas.height), width: vImagePixelCount(canvas.width), rowBytes: canvas.bytesPerRow)
+        var there = vImage_Buffer(data: spare, height: here.height, width: here.width, rowBytes: here.rowBytes)
+        let clear: [UInt8] = [0, 0, 0, 0], edges = vImage_Flags(kvImageBackgroundColorFill)
+        vImageBoxConvolve_ARGB8888(&here, &there, nil, 0, 0, side, side, clear, edges)
+        vImageBoxConvolve_ARGB8888(&there, &here, nil, 0, 0, side, side, clear, edges)
+        vImageBoxConvolve_ARGB8888(&here, &there, nil, 0, 0, side, side, clear, edges)
+        memcpy(data, spare, bytes)
     }
 
     /// One white dot on a clear square, for tiling a field of unlit dots.
@@ -149,6 +163,8 @@ enum DotArt {
     /// An SF Symbol as a square of dots, `size` to a side. Each dot is as bright as the share of it the
     /// symbol covers.
     static func symbol(_ name: String, size: Int) -> [UInt8] {
+        // The tools' own icons were worked out ahead of time.
+        if size == DotIcons.size, let cells = DotIcons.cells[name] { return cells }
         let key = "\(name)-\(size)"
         symbolLock.lock()
         defer { symbolLock.unlock() }
@@ -158,7 +174,8 @@ enum DotArt {
         return cells
     }
 
-    private static func sample(_ name: String, size: Int) -> [UInt8] {
+    /// Draws the symbol large and measures how much of each dot it covers.
+    static func sample(_ name: String, size: Int) -> [UInt8] {
         let fine = 8, side = size * fine
         var cells = [UInt8](repeating: 0, count: size * size)
         let configuration = NSImage.SymbolConfiguration(pointSize: CGFloat(side) * 0.7, weight: .bold)

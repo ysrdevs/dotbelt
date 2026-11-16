@@ -157,6 +157,8 @@ struct ToolTile: View {
     let point: (Bool) -> Void
     let open: () -> Void
     @State private var hovering = false
+    /// The bright picture is only made once the tile has been lit for the first time.
+    @State private var wasLit = false
 
     var body: some View {
         let lit = hovering || forced
@@ -164,8 +166,10 @@ struct ToolTile: View {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
                     DotIcon(symbol: info.symbol, color: info.group.color, glow: 0.4)
-                    DotIcon(symbol: info.symbol, color: info.group.color, glow: 1, rest: false)
-                        .opacity(lit ? 1 : 0)
+                    if lit || wasLit {
+                        DotIcon(symbol: info.symbol, color: info.group.color, glow: 1, rest: false)
+                            .opacity(lit ? 1 : 0)
+                    }
                 }
                 Spacer(minLength: 10)
                 Text(info.name)
@@ -189,6 +193,7 @@ struct ToolTile: View {
         .buttonStyle(Press())
         .onHover { inside in
             hovering = inside
+            if inside { wasLit = true }
             point(inside)
         }
         .animation(.easeOut(duration: 0.16), value: lit)

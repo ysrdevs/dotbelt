@@ -56,6 +56,9 @@ section("Catalog")
 check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
 check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")
 check(Catalog.search("zzzz").isEmpty, "searching nonsense finds nothing")
+let unbaked = Catalog.all.map(\.info.symbol).filter { DotIcons.cells[$0]?.count != DotIcons.size * DotIcons.size }
+if !unbaked.isEmpty { print("     not worked out: \(Set(unbaked).sorted().joined(separator: ", ")). Run Tools/bake.") }
+check(unbaked.isEmpty, "every tool's icon has been worked out ahead of time (Tools/bake)")
 print("\n\(Catalog.all.count) tools")
 #endif
 

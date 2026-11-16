@@ -4,6 +4,7 @@ import SwiftUI
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static func main() {
+        Trial.began = ProcessInfo.processInfo.systemUptime
         Command.runIfAsked()
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -21,10 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         trial.prepare(state)
 
-        let host = NSHostingController(rootView: Root(state: state))
-        host.sizingOptions = []
-        let window = NSWindow(contentViewController: host)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        // The window is made at its size first and given its contents after, so they are laid out once.
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: trial.size ?? NSSize(width: 1100, height: 780)),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true
+        )
         window.title = Look.name
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -33,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(Ink.background)
         window.contentMinSize = NSSize(width: 900, height: 640)
-        window.setContentSize(trial.size ?? NSSize(width: 1100, height: 780))
+        let host = NSHostingView(rootView: Root(state: state))
+        host.sizingOptions = []
+        window.contentView = host
         window.center()
         self.window = window
 
@@ -46,6 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
             }
             window.orderBack(nil)
+            // How long the window took to come up: two turns of the run loop see it laid out and drawn.
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    print("OPENED IN \(Int(((ProcessInfo.processInfo.systemUptime - Trial.began) * 1000).rounded())) MS")
+                }
+            }
             trial.finish(state, window)
         } else {
             window.setFrameAutosaveName("DotkitWindow")
@@ -189,6 +199,8 @@ struct Trial {
     static let presses = ProcessInfo.processInfo.environment["DOTKIT_RUN"] != nil
     /// Set by a screen while it is working, so the picture waits for it.
     static var busy = false
+    /// When the app started, on the clock that counts from when the Mac did.
+    static var began = 0.0
 
     var isOn: Bool { env["DOTKIT_SHOT"] != nil }
 
