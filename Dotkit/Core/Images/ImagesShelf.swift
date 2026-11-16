@@ -7,8 +7,12 @@ enum ImagesShelf {
         CompressImages(),
         ConvertImages(),
         ResizeImages(),
+        CropImages(),
         RemoveBackground(),
         RotateImages(),
+        WatermarkImages(),
+        BlurFaces(),
         RemoveMetadata(),
+        MakeIcons(),
     ]
 }

@@ -29,6 +29,10 @@ func checkImages() {
     checkRotate()
     checkRemoveBackground()
     checkRemoveMetadata()
+    checkCrop()
+    checkWatermark()
+    checkBlurFaces()
+    checkMakeIcons()
 }
 
 private func checkConvert() {
@@ -653,4 +657,848 @@ private func movingPicture(_ name: String) -> URL {
     }
     CGImageDestinationFinalize(target)
     return url
+}
+
+// MARK: Crop, Watermark, Make Icons, Blur Faces
+
+import AppKit
+import CoreText
+import SwiftUI
+
+private func checkCrop() {
+    section("Crop Images")
+    let tool = CropImages()
+    let photo = Fixture.photo("crop-a.jpg", gps: true)
+    let before = try? Data(contentsOf: photo)
+
+    let shapes: [String] = { if case .pick(let all) = tool.options[0].kind { return all.map(\.0) } else { return [] } }()
+    check(shapes == ["square", "4:3", "3:2", "16:9", "9:16", "4:5", "trim"], "Crop Images offers Square, 4:3, 3:2, 16:9, 9:16, 4:5 and Trim edges")
+    let shown = { (shape: String) in tool.options[1].when?(Settings(["shape": shape])) ?? true }
+    check(shown("square") && shown("16:9") && !shown("trim"), "what to keep in the frame is asked for a shape and not for trimming")
+
+    // A 1600 by 1200 photo cut to each shape.
+    for (shape, wanted) in [("square", "1200x1200"), ("3:2", "1600x1067"), ("16:9", "1600x900"), ("9:16", "675x1200"), ("4:5", "960x1200"), ("21:9", "1600x686")] {
+        let made = run(tool, [photo], ["shape": shape]).first
+        check(made?.file.map { size(of: $0) } == wanted && made?.note == wanted.replacingOccurrences(of: "x", with: " × "), "a 1600 by 1200 photo cut to \(shape) is \(wanted), and the note says so")
+    }
+    let same = run(tool, [photo], ["shape": "4:3"]).first
+    print("     its note: \(same?.note ?? "")")
+    check(same?.note == "Already 4:3" && same?.file.flatMap { try? Data(contentsOf: $0) } == before, "a photo that is 4:3 already is passed on untouched, with a note")
+    let nearly = CropImages.fit((16, 9), in: (1366, 768))
+    check(nearly.width == 1366 && nearly.height == 768 && CropImages.fit((16, 9), in: (1400, 768)).width == 1365, "a size as near 16:9 as whole pixels allow counts as 16:9 already")
+
+    // Taken with the camera on its side: shown 1200 wide and 1600 tall.
+    let sideways = Fixture.photo("crop-turned.jpg", gps: true, turn: 6)
+    let wide = run(tool, [sideways], ["shape": "16:9"]).first?.file, tall = run(tool, [sideways], ["shape": "9:16"]).first?.file
+    check(wide.map { size(of: $0) } == "1200x675" && tall.map { size(of: $0) } == "900x1600", "16:9 is wide and 9:16 is tall whichever way the photo was held")
+    if let wide, let was = Pixels(sideways), let now = Pixels(wide, upright: false) {
+        check(kind(wide) == .jpeg && wide.pathExtension == "jpg" && turn(wide) == 1 && place(wide) == 51.5007 && camera(wide) == "Dotkit", "it stays a JPEG, upright, with its place and camera")
+        // The middle of the photo as shown: 462 rows down.
+        let apart = [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)].map { spot in
+            now.patch(spot.0, spot.1).apart(from: was.patch(spot.0, (462.5 + spot.1 * 675) / 1600))
+        }
+        print("     colour at four spots against the same spots of the original, furthest apart: \(apart.max() ?? 255) of 255")
+        check((apart.max() ?? 255) <= 6, "and shows the middle of the photo")
+    } else {
+        check(false, "a photo taken sideways can be cropped")
+    }
+
+    // Every pixel kept must be exactly the pixel that was there.
+    let detailed = Fixture.photo("crop-detailed.png", width: 800, height: 600, kind: .png)
+    /// How many pixels of a cut differ from the original, when the cut starts `left` across and `top` down.
+    func wrong(_ file: URL?, left: Int, top: Int) -> Int? {
+        guard let file, let was = Pixels(detailed), let now = Pixels(file) else { return nil }
+        var count = 0
+        for y in 0..<now.height { for x in 0..<now.width where now[x, y] != was[x + left, y + top] { count += 1 } }
+        return count
+    }
+    let square = run(tool, [detailed]).first?.file
+    check(square.map { kind($0) == .png && size(of: $0) == "600x600" } == true && wrong(square, left: 100, top: 0) == 0, "a square cut from the middle of a PNG is the middle 600 pixels, not one of them changed")
+
+    // The subject, with a finder that says where it is.
+    let right = run(CropImages(finder: { _ in CGPoint(x: 700, y: 300) }), [detailed], ["around": "subject"]).first?.file
+    check(wrong(right, left: 200, top: 0) == 0, "with the subject near the right edge the cut goes as far right as the picture allows")
+    let offset = run(CropImages(finder: { _ in CGPoint(x: 350, y: 300) }), [detailed], ["around": "subject"]).first?.file
+    check(wrong(offset, left: 50, top: 0) == 0, "with the subject left of the middle the cut is centred on it")
+    let strip = run(CropImages(finder: { _ in CGPoint(x: 400, y: 20) }), [detailed], ["around": "subject", "shape": "16:9"]).first?.file
+    check(strip.map { size(of: $0) } == "800x450" && wrong(strip, left: 0, top: 0) == 0, "a wide cut with the subject at the top keeps the top")
+    let lost = run(CropImages(finder: { _ in nil }), [detailed], ["around": "subject"]).first
+    print("     with nothing to find: \(lost?.note ?? "")")
+    check(wrong(lost?.file, left: 100, top: 0) == 0 && lost?.note.contains("nothing stood out") == true, "when nothing stands out the middle is kept, and the note says so")
+
+    // The real finder: a red ball 300 across, well to one side of a plain wall.
+    for (side, width, height, x, y) in [("right", 1600, 900, 1300, 450), ("left", 1600, 900, 300, 450), ("top", 900, 1600, 450, 300), ("bottom", 900, 1600, 450, 1300)] {
+        let picture = ball("crop-ball-\(side).png", width: width, height: height, at: x, y)
+        guard let found = run(tool, [picture], ["around": "subject"]).first?.file.flatMap({ Pixels($0) }),
+              let middle = run(tool, [picture]).first?.file.flatMap({ Pixels($0) })
+        else { check(false, "a ball at the \(side) is found"); continue }
+        let whole = red(in: found), cut = red(in: middle)
+        print("     ball at the \(side): around the subject it is \(whole.width) by \(whole.height) at \(whole.left), \(whole.top) of 900; from the middle \(cut.width) by \(cut.height)")
+        let inFrame = abs(whole.width - 300) <= 3 && abs(whole.height - 300) <= 3 && whole.left > 0 && whole.top > 0 && whole.right < 899 && whole.bottom < 899
+        check(found.width == 900 && found.height == 900 && inFrame && min(cut.width, cut.height) < 150, "Vision finds a ball at the \(side): the whole of it is in the square, where a cut from the middle loses most of it")
+    }
+    // A pale ball that hardly shows against the wall, 300 across with its middle 300 from the left of 1600.
+    let pale = saved(drawn(1600, 900) { context in
+        fill(context, 0.93, 0.93, 0.9, CGRect(x: 0, y: 0, width: 1600, height: 900))
+        context.setFillColor(CGColor(srgbRed: 0.8, green: 0.82, blue: 0.8, alpha: 1))
+        context.fillEllipse(in: CGRect(x: 150, y: 300, width: 300, height: 300))
+    }, "crop-pale.png")
+    let faint = run(tool, [pale], ["around": "subject"]).first?.file.flatMap { Pixels($0) }.map { found(in: $0) { red, _, _ in red < 220 } }
+    let missed = run(tool, [pale]).first?.file.flatMap { Pixels($0) }.map { found(in: $0) { red, _, _ in red < 220 } }
+    print("     a pale ball at the left: around the subject it is \(faint?.width ?? 0) by \(faint?.height ?? 0) at \(faint?.left ?? 0), \(faint?.top ?? 0); from the middle \(missed?.width ?? 0) by \(missed?.height ?? 0)")
+    check(faint.map { abs($0.width - 300) <= 3 && abs($0.height - 300) <= 3 } == true && missed.map { $0.width < 150 } == true, "a subject that hardly stands out is still kept whole when it is away from the middle")
+    let plain = sloped("crop-slope.png")
+    let unmoved = run(tool, [plain], ["around": "subject"]).first, central = run(tool, [plain]).first
+    check(unmoved?.note.contains("nothing stood out") == true && unmoved?.file.flatMap { Pixels($0)?.bytes } == central?.file.flatMap { Pixels($0)?.bytes },
+          "in a picture of nothing but a slope of colour Vision finds no subject, and the middle is kept")
+
+    // Trimming.
+    let sheet = framed("crop-framed.png")
+    let trimmed = run(tool, [sheet], ["shape": "trim"]).first
+    if let file = trimmed?.file, let inner = Pixels(Fixture.photo("crop-inner.png", width: 400, height: 300, kind: .png)), let now = Pixels(file) {
+        check(size(of: file) == "400x300" && trimmed?.note == "400 × 300" && kind(file) == .png, "Trim edges takes a white border off a PNG, leaving the 400 by 300 picture inside")
+        check(now.furthest(from: inner) == 0, "and the picture left is exact: the border was uneven, 70 left, 50 right, 30 above and 50 below")
+    } else {
+        check(false, "Trim edges takes a white border off a PNG")
+    }
+    for quality in [0.95, 0.8, 0.5] {
+        let made = run(tool, [framed("crop-framed-\(Int(quality * 100)).jpg", kind: .jpeg, quality: quality)], ["shape": "trim"]).first?.file
+        let left = made.flatMap { Picture.size($0) }
+        print("     a JPEG of quality \(Int(quality * 100)) trims to \(left?.width ?? 0) by \(left?.height ?? 0)")
+        check(left.map { $0.width >= 400 && $0.width <= 404 && $0.height >= 300 && $0.height <= 304 } == true && made.map { kind($0) == .jpeg } == true,
+              "a white border is taken off a JPEG of quality \(Int(quality * 100)) to within two pixels a side, for all the ripples saving leaves in it")
+    }
+    let bars = run(tool, [barred("crop-bars.png")], ["shape": "trim"]).first?.file
+    check(bars.map { size(of: $0) } == "400x220", "black bars above and below are taken off, and the sides with no border are left")
+    let clear = run(tool, [padded("crop-padded.png")], ["shape": "trim"]).first?.file
+    check(clear.map { size(of: $0) == "200x150" && kind($0) == .png } == true && clear.flatMap { Pixels($0) }.map { $0[0, 0][3] == 255 && $0[199, 149][3] == 255 } == true,
+          "see-through padding round a PNG is trimmed away")
+    let bare = run(tool, [detailed], ["shape": "trim"]).first
+    check(bare?.note == "No plain edges to trim" && bare?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: detailed)), "a picture with no border is passed on untouched, and says so")
+    let blank = flat("crop-blank.png")
+    let nothing = run(tool, [blank], ["shape": "trim"]).first
+    print("     a picture of one colour: \(nothing?.note ?? "")")
+    check(nothing?.failed == false && nothing?.note.contains("plain colour") == true && nothing?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: blank)), "a picture of one colour is passed on untouched, not trimmed to nothing")
+
+    // Kinds and depth.
+    for (name, type) in [("crop-b.heic", UTType.heic), ("crop-b.tiff", .tiff)] {
+        let made = run(tool, [Fixture.photo(name, width: 800, height: 600, kind: type)]).first?.file
+        check(made.map { kind($0) == type && size(of: $0) == "600x600" } == true, "\(type.preferredFilenameExtension?.uppercased() ?? "") stays \(type.preferredFilenameExtension?.uppercased() ?? "")")
+    }
+    if let file = run(tool, [deep("crop-deep.png")]).first?.file {
+        let depth = details(file)[kCGImagePropertyDepth] as? Int, colour = details(file)[kCGImagePropertyProfileName] as? String
+        check(size(of: file) == "300x300" && depth == 16 && colour?.contains("P3") == true, "a picture with deep, wide colour keeps it")
+    } else {
+        check(false, "a picture with deep, wide colour can be cropped")
+    }
+    let round = run(tool, [Fixture.photo("crop-clear.png", width: 800, height: 600, kind: .png, alpha: true)]).first?.file.flatMap { Pixels($0) }
+    check(round.map { $0[300, 2][3] == 255 && $0[2, 2][3] == 0 } == true, "a see-through PNG stays see-through where it was")
+
+    let odd = run(tool, [photo], ["shape": "round"]).first
+    check(odd?.failed == true && odd?.note.contains("Choose a shape") == true, "a shape that is not one is refused in plain words")
+    check(run(tool, [Fixture.text("crop-not.png", "hello")]).first?.failed == true && run(tool, [Fixture.text("crop-not-2.png", "hello")], ["shape": "trim"]).first?.failed == true, "a file that is not a picture fails")
+    check(sameAtOnce(tool, several("crop-many"), ["shape": "4:5", "around": "subject"]), "a dozen pictures cropped around their subjects at once come out the same as each done alone")
+    check(sameAtOnce(tool, several("crop-many-trim", border: true), ["shape": "trim"]), "and a dozen trimmed at once do too")
+    check(before != nil && (try? Data(contentsOf: photo)) == before, "the original is unchanged")
+}
+
+private func checkWatermark() {
+    section("Watermark")
+    let tool = WatermarkImages()
+    let photo = Fixture.photo("mark-a.png", width: 1200, height: 800, kind: .png)
+    let before = try? Data(contentsOf: photo)
+    /// What a watermark changed in a picture: nil when it failed.
+    func marks(_ input: URL, _ changes: [String: String], over least: Int = 0) -> Change? {
+        guard let file = run(tool, [input], changes).first?.file, let was = Pixels(input), let now = Pixels(file) else { return nil }
+        return change(from: was, to: now, over: least)
+    }
+
+    let corner = marks(photo, ["text": "Dotkit"])
+    if let corner {
+        print("     in the corner: \(corner.count) pixels changed, in a box \(corner.width) by \(corner.height) from \(corner.left), \(corner.top) to \(corner.right), \(corner.bottom) of 1200 by 800")
+        check(corner.count > 3000 && corner.left > 700 && corner.top > 600, "Watermark changes pixels in the bottom right corner and nowhere else in a PNG")
+        check(abs(corner.width - 360) <= 3, "at 30% the words, edge and all, are 30% of the picture's width")
+        check(abs(1200 - 24 - 1 - corner.right) <= 2 && abs(800 - 24 - 1 - corner.bottom) <= 2, "and sit 24 pixels in from the corner: 3% of the shorter side")
+    } else {
+        check(false, "Watermark lays words over a PNG")
+    }
+    let middle = marks(photo, ["text": "Dotkit", "where": "middle", "size": "60"])
+    if let middle {
+        print("     in the middle at 60%: a box \(middle.width) by \(middle.height) from \(middle.left), \(middle.top)")
+        check(abs(middle.left + middle.right - 1199) <= 4 && abs(middle.top + middle.bottom - 799) <= 4, "in the middle the words are centred, and the rest is untouched")
+        check(abs(middle.width - 720) <= 3 && middle.height < 400, "at 60% they are twice as wide")
+    } else {
+        check(false, "Watermark lays words across the middle")
+    }
+    if let file = run(tool, [photo], ["text": "Dotkit", "where": "tiled", "size": "20"]).first?.file, let was = Pixels(photo), let now = Pixels(file) {
+        // The picture as a grid of three by three: every part must have some of the words in it.
+        var least = Int.max
+        for row in 0..<3 {
+            for column in 0..<3 {
+                least = min(least, change(from: was, to: now) { x, y in x / 400 == column && y * 3 / 800 == row }.count)
+            }
+        }
+        let all = change(from: was, to: now)
+        print("     tiled: \(all.count * 100 / (1200 * 800))% of the picture changed, at least \(least) pixels in each ninth")
+        check(least > 1000 && all.count < 1200 * 800 / 2 && all.left < 30 && all.top < 30 && all.right > 1170 && all.bottom > 770, "tiled, the words are repeated over the whole picture with the picture showing between them")
+    } else {
+        check(false, "Watermark tiles words over a picture")
+    }
+
+    // How solid it is. On black every changed pixel is the mark alone.
+    let black = shade("mark-black.png", 0), white = shade("mark-white.png", 1)
+    func brightest(_ changes: [String: String]) -> Int? {
+        run(tool, [black], changes).first?.file.flatMap { Pixels($0) }.map { reds($0).most }
+    }
+    let solid = brightest(["text": "Dotkit", "where": "middle", "strength": "100"]), usual = brightest(["text": "Dotkit", "where": "middle"])
+    let faint = brightest(["text": "Dotkit", "where": "middle", "strength": "20"])
+    print("     white letters on black: \(solid ?? 0) of 255 at 100%, \(usual ?? 0) at 50%, \(faint ?? 0) at 20%")
+    check(solid == 255 && usual.map { abs($0 - 128) <= 3 } == true && faint.map { abs($0 - 51) <= 3 } == true, "the strength is how solid the letters are: pure white at 100%, half at 50%, a fifth at 20%")
+    if let file = run(tool, [white], ["text": "Dotkit", "where": "middle", "strength": "100"]).first?.file, let now = Pixels(file) {
+        let darkest = reds(now).least, dark = (0..<now.width * now.height).filter { now.bytes[$0 * 4] < 128 }.count
+        let box = Pixels(white).map { change(from: $0, to: now) } ?? Change()
+        print("     on white: the edge is as dark as \(darkest) of 255, over \(dark) pixels of a box \(box.width) by \(box.height)")
+        check(darkest < 100 && dark > 300, "on a white picture the letters still show, by their dark edge")
+        check(dark < box.width * box.height / 4 && now[5, 5] == [255, 255, 255, 255], "which is thin: most of the room the words take is still white")
+    } else {
+        check(false, "Watermark shows on a white picture")
+    }
+
+    let long = marks(photo, ["text": "A very long line of words that would never fit across a picture at this size", "size": "100"])
+    print("     a long line at the full width: from \(long?.left ?? 0) to \(long?.right ?? 0) of 1200")
+    check(long.map { $0.left >= 22 && $0.right <= 1177 && $0.width > 1100 } == true, "words asked for at the full width stop short of the picture's sides")
+    let big = marks(photo, ["text": "I", "where": "middle", "size": "100"])
+    print("     one letter at the full width: \(big?.width ?? 0) by \(big?.height ?? 0)")
+    check(big.map { $0.top >= 22 && $0.bottom <= 777 && $0.height > 700 } == true, "and one letter asked for at the full width is made no taller than the picture")
+
+    // The file stays what it was.
+    let sideways = Fixture.photo("mark-turned.jpg", gps: true, turn: 6)
+    if let file = run(tool, [sideways], ["text": "Dotkit", "strength": "100"]).first?.file, let was = Pixels(sideways), let now = Pixels(file, upright: false) {
+        let strong = change(from: was, to: now, over: 90)
+        print("     on a JPEG taken sideways: strong changes in a box from \(strong.left), \(strong.top) to \(strong.right), \(strong.bottom) of 1200 by 1600")
+        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotkit", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
+        check(strong.count > 2000 && strong.left > 700 && strong.top > 1400, "and is marked in the bottom right corner as it is shown")
+    } else {
+        check(false, "a photo taken sideways can be watermarked")
+    }
+    if let file = run(tool, [deep("mark-deep.png")], ["text": "Dotkit"]).first?.file {
+        let depth = details(file)[kCGImagePropertyDepth] as? Int, colour = details(file)[kCGImagePropertyProfileName] as? String
+        check(size(of: file) == "400x300" && depth == 16 && colour?.contains("P3") == true, "a picture with deep, wide colour keeps it")
+    } else {
+        check(false, "a picture with deep, wide colour can be watermarked")
+    }
+    let grey = run(tool, [greyed("mark-grey.png")], ["text": "Dotkit", "strength": "100"]).first?.file
+    check(grey.map { details($0)[kCGImagePropertyColorModel] as? String == "Gray" } == true && grey.flatMap { Pixels($0) }.map { reds($0).most == 255 } == true, "a black and white picture stays black and white, with white letters on it")
+    let clear = run(tool, [Fixture.photo("mark-clear.png", width: 800, height: 600, kind: .png, alpha: true)], ["text": "Dotkit", "where": "middle"]).first?.file
+    check(clear.map { kind($0) == .png } == true && clear.flatMap { Pixels($0) }.map { $0[2, 2][3] == 0 && $0[400, 100][3] == 255 } == true, "a see-through PNG stays see-through")
+    for (name, type) in [("mark-b.heic", UTType.heic), ("mark-b.tiff", .tiff)] {
+        let made = run(tool, [Fixture.photo(name, width: 800, height: 600, kind: type)], ["text": "Dotkit"]).first?.file
+        check(made.map { kind($0) == type && size(of: $0) == "800x600" } == true, "\(type.preferredFilenameExtension?.uppercased() ?? "") stays \(type.preferredFilenameExtension?.uppercased() ?? "")")
+    }
+
+    let empty = run(tool, [photo]).first, blank = run(tool, [photo], ["text": "   "]).first
+    print("     with no words: \(empty?.note ?? "")")
+    check(empty?.failed == true && empty?.file == nil && empty?.note == "Type the words for the watermark first." && blank?.failed == true, "no words, or nothing but spaces, is a plain failure")
+    check(run(tool, [Fixture.text("mark-not.png", "hello")], ["text": "Dotkit"]).first?.failed == true, "a file that is not a picture fails")
+    check(sameAtOnce(tool, several("mark-many"), ["text": "Dotkit", "where": "tiled"]), "a dozen pictures watermarked at once come out the same as each done alone")
+    check(before != nil && (try? Data(contentsOf: photo)) == before, "the original is unchanged")
+}
+
+private func checkMakeIcons() {
+    section("Make Icons")
+    let tool = MakeIcons()
+    // Red at the top left, green top right, blue bottom left, yellow bottom right.
+    let art = quartered("icon-art.png", width: 1024, height: 1024)
+    let before = try? Data(contentsOf: art)
+    let files = FileManager.default
+    func names(in folder: URL) -> [String] { ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+    /// The colours at the four corners of an icon, a fifth of the way in.
+    func look(_ pixels: Pixels) -> String {
+        let near = pixels.width / 5, far = pixels.width - 1 - near
+        return [pixels[near, near], pixels[far, near], pixels[near, far], pixels[far, far]].map(name).joined(separator: " ")
+    }
+    let shown = { (target: String) in tool.options[1].when?(Settings(["for": target])) ?? true }
+    check(shown("mac") && !shown("web") && !shown("iphone"), "the rounded square is offered for a Mac and not for a site or an iPhone")
+
+    // A Mac icon, with the picture's own shape.
+    let plain = run(tool, [art], ["round": "no"]).first
+    if let folder = plain?.file {
+        check(folder.lastPathComponent == "icon-art" && names(in: folder) == ["icon-art.icns", "icon-art.iconset"] && plain?.note == "", "for a Mac, Make Icons fills a folder named after the picture with an icns file and an iconset")
+        let set = folder.appendingPathComponent("icon-art.iconset")
+        let wanted = [
+            ("icon_16x16.png", 16, 72), ("icon_16x16@2x.png", 32, 144), ("icon_32x32.png", 32, 72), ("icon_32x32@2x.png", 64, 144),
+            ("icon_128x128.png", 128, 72), ("icon_128x128@2x.png", 256, 144), ("icon_256x256.png", 256, 72), ("icon_256x256@2x.png", 512, 144),
+            ("icon_512x512.png", 512, 72), ("icon_512x512@2x.png", 1024, 144),
+        ]
+        check(names(in: set) == wanted.map(\.0).sorted(), "the iconset holds the ten pictures an icon is built from, named as Apple names them")
+        let right = wanted.allSatisfy { name, side, dots in
+            let file = set.appendingPathComponent(name)
+            return kind(file) == .png && size(of: file) == "\(side)x\(side)" && details(file)[kCGImagePropertyDPIWidth] as? Double == Double(dots)
+                && Pixels(file).map(look) == "red green blue yellow"
+        }
+        check(right, "each is a PNG of the right size, the larger of each pair marked as two pixels to the point, with the picture the right way round")
+
+        let icns = folder.appendingPathComponent("icon-art.icns")
+        let inside = pictures(in: icns)
+        print("     inside the icns: \(inside.map { "\($0.side)@\($0.dots)" }.joined(separator: " "))")
+        print("     its parts: \(parts(of: icns).joined(separator: " "))")
+        check(kind(icns)?.identifier == "com.apple.icns" && inside.map(\.side).sorted() == [16, 32, 32, 64, 128, 256, 256, 512, 512, 1024], "the icns file reads back with all ten sizes inside")
+        check(inside.filter { $0.dots == 144 }.map(\.side).sorted() == [32, 64, 256, 512, 1024] && inside.allSatisfy { $0.look == "red green blue yellow" }, "five of them are the sharper ones, and every one shows the picture")
+        let whole = NSImage(contentsOf: icns)
+        print("     opened as a picture: \(Int(whole?.size.width ?? 0)) points across, with \(whole?.representations.map { "\($0.pixelsWide)" }.joined(separator: " ") ?? "nothing") pixels")
+        check(whole?.isValid == true && whole?.representations.count == 10 && whole?.representations.map(\.pixelsWide).max() == 1024, "and the Mac opens it as one picture with all ten inside")
+    } else {
+        print("     \(plain?.note ?? "no result")")
+        check(false, "Make Icons makes a Mac icon")
+    }
+
+    // Drawn into the rounded square.
+    if let folder = run(tool, [art]).first?.file, let large = Pixels(folder.appendingPathComponent("icon-art.iconset/icon_512x512@2x.png")) {
+        check(look(large) == "red green blue yellow" && large[512, 512][3] == 255, "with the rounded square on, the picture is still there")
+        check(large[5, 5][3] == 0 && large[512, 95][3] == 0 && large[95, 512][3] == 0 && large[928, 512][3] == 0 && large[512, 928][3] == 0, "with a clear margin all round")
+        check(large[512, 104][3] == 255 && large[104, 512][3] == 255 && large[919, 512][3] == 255 && large[512, 919][3] == 255, "it fills 824 of the 1024 pixels")
+        check(large[112, 112][3] == 0 && large[911, 911][3] == 0 && large[170, 170][3] == 255, "and its corners are rounded off")
+
+        // Against the rounded square the system itself draws.
+        let theirs = shape(SwiftUI.Path(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerRadius: 185.4, style: .continuous).cgPath)
+        let circular = shape(CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 185.4, cornerHeight: 185.4, transform: nil))
+        var differ = 0, most = 0, ordinary = 0
+        for index in theirs.indices {
+            let solid = Int(large.bytes[index * 4 + 3]), gap = abs(solid - Int(theirs[index]))
+            if gap > 2 { differ += 1 }
+            most = max(most, gap)
+            if abs(solid - Int(circular[index])) > 2 { ordinary += 1 }
+        }
+        print("     against the system's own continuous rounded square: \(differ) pixels differ, the most by \(most) of 255; against a plain rounded one \(ordinary) differ")
+        check(differ == 0 && ordinary > 1000, "the shape is Apple's rounded square with continuous corners, to the pixel")
+        let small = Pixels(folder.appendingPathComponent("icon-art.iconset/icon_16x16.png"))
+        check(small.map { $0[0, 0][3] == 0 && $0[8, 8][3] == 255 && look($0) == "red green blue yellow" } == true, "the smallest size has the same shape")
+        check(pictures(in: folder.appendingPathComponent("icon-art.icns")).first { $0.side == 1024 }?.clear == true, "and the icns holds the rounded picture")
+    } else {
+        check(false, "Make Icons draws a Mac icon into the rounded square")
+    }
+
+    // A site.
+    let round = Fixture.photo("icon-round.png", width: 600, height: 600, kind: .png, alpha: true)
+    if let folder = run(tool, [round], ["for": "web"]).first?.file {
+        check(names(in: folder) == ["apple-touch-icon.png", "favicon.ico", "icon-192.png", "icon-512.png"], "for a site it makes a favicon, an Apple touch icon and icons of 192 and 512")
+        let favicon = folder.appendingPathComponent("favicon.ico")
+        let inside = pictures(in: favicon)
+        print("     inside the favicon: \(inside.map { "\($0.side)" }.joined(separator: " ")), listed in its header as \(listed(in: favicon))")
+        check(kind(favicon)?.identifier == "com.microsoft.ico" && inside.map(\.side).sorted() == [16, 32, 48] && listed(in: favicon).sorted() == [16, 32, 48], "the favicon reads back with 16, 32 and 48 inside")
+        check(inside.allSatisfy { $0.clear }, "each see-through where the picture was")
+        let sizes = ["apple-touch-icon.png": "180x180", "icon-192.png": "192x192", "icon-512.png": "512x512"]
+        check(sizes.allSatisfy { size(of: folder.appendingPathComponent($0.key)) == $0.value && kind(folder.appendingPathComponent($0.key)) == .png }, "the others are PNGs of 180, 192 and 512")
+        let touch = Pixels(folder.appendingPathComponent("apple-touch-icon.png")), large = Pixels(folder.appendingPathComponent("icon-512.png"))
+        check(touch.map { $0[1, 1] == [255, 255, 255, 255] && $0[90, 90][3] == 255 } == true && colours(of: folder.appendingPathComponent("apple-touch-icon.png")) == 2, "the Apple touch icon is laid on white, as a phone would otherwise paint it on black")
+        check(large.map { $0[1, 1][3] == 0 && $0[256, 256][3] == 255 } == true, "and the rest stay see-through")
+    } else {
+        check(false, "Make Icons makes the icons for a site")
+    }
+
+    // An iPhone.
+    let phone = run(tool, [round], ["for": "iphone"]).first
+    if let folder = phone?.file {
+        let file = folder.appendingPathComponent("icon-round-1024.png")
+        check(names(in: folder) == ["icon-round-1024.png"] && size(of: file) == "1024x1024" && kind(file) == .png, "for an iPhone it makes one PNG of 1024")
+        print("     PNG colour kind \(colours(of: file) ?? -1) (2 is colour with nothing see-through, 6 has a see-through part); corner \(Pixels(file)?[2, 2] ?? [])")
+        check(colours(of: file) == 2 && details(file)[kCGImagePropertyHasAlpha] as? Bool != true && Pixels(file)?[2, 2] == [255, 255, 255, 255], "with nothing see-through in it: the clear corners of the picture are white")
+        check(phone?.note == "Smaller than 1024 pixels, so it was enlarged", "a picture smaller than 1024 still works, and the note says it was enlarged")
+    } else {
+        check(false, "Make Icons makes an iPhone icon")
+    }
+
+    // Not square: 300 by 200 with a white strip 50 wide down each side of the coloured middle.
+    let oblong = quartered("icon-oblong.png", width: 300, height: 200, strip: 50)
+    let cut = run(tool, [oblong], ["round": "no"]).first
+    print("     a 300 by 200 picture: \(cut?.note ?? "")")
+    let middle = cut?.file.flatMap { Pixels($0.appendingPathComponent("icon-oblong.iconset/icon_128x128.png")) }
+    check(middle.map { look($0) == "red green blue yellow" && name($0[2, 32]) == "red" && name($0[125, 32]) == "green" } == true, "a picture that is not square is cut to its middle square: the strips at its sides are gone")
+    check(cut?.note == "Cut to its middle square · Smaller than 1024 pixels, so it was enlarged", "and the note says both that and that it was enlarged")
+    let wide = run(tool, [Fixture.photo("icon-wide.jpg")], ["for": "web"]).first
+    check(wide?.note == "Cut to its middle square" && wide?.file.map { size(of: $0.appendingPathComponent("icon-512.png")) } == "512x512", "a large photo that is not square says only that it was cut")
+
+    // Fine detail must blend, not speckle, on the way down to 16 pixels.
+    if let folder = run(tool, [stripes("icon-stripes.png")], ["round": "no"]).first?.file, let tiny = Pixels(folder.appendingPathComponent("icon-stripes.iconset/icon_16x16.png")) {
+        let greys = (0..<256).map { Int(tiny.bytes[$0 * 4]) }
+        print("     lines one pixel wide at 16 pixels: every pixel between \(greys.min() ?? 0) and \(greys.max() ?? 0) of 255")
+        check((greys.min() ?? 0) > 110 && (greys.max() ?? 255) < 146, "fine lines blend to an even grey in the smallest icon")
+    } else {
+        check(false, "fine lines can be made into an icon")
+    }
+    let depth = run(tool, [deep("icon-deep.png")], ["for": "iphone"]).first?.file.map { details($0.appendingPathComponent("icon-deep-1024.png")) }
+    check(depth?[kCGImagePropertyDepth] as? Int == 8 && (depth?[kCGImagePropertyProfileName] as? String)?.contains("sRGB") == true, "icons are saved in everyday colour, whatever the picture came in")
+
+    // Stopped part of the way through, it leaves nothing half made.
+    let halfway = scratch.appendingPathComponent("out/make-icons-stopped", isDirectory: true)
+    try? files.createDirectory(at: halfway, withIntermediateDirectories: true)
+    var steps = 0, stopped = false
+    do {
+        _ = try tool.run(Job(inputs: [art], settings: Settings(for: tool.options), folder: halfway, report: { _, _ in steps += 1 }, stopped: { steps >= 6 }))
+    } catch is Stopped {
+        stopped = true
+    } catch {}
+    check(stopped && names(in: halfway).isEmpty, "stopped part of the way through, it leaves no folder half filled")
+
+    let broken = run(tool, [Fixture.text("icon-not.png", "hello"), art])
+    check(broken.count == 2 && broken[0].failed && broken[0].file == nil && !broken[1].failed, "a file that is not a picture fails by itself")
+    check(sameAtOnce(tool, several("icon-many")), "a dozen pictures made into icons at once come out the same as each done alone")
+    check(before != nil && (try? Data(contentsOf: art)) == before, "the original is unchanged")
+}
+
+private func checkBlurFaces() {
+    section("Blur Faces")
+    let photo = Fixture.photo("faces-a.png", width: 800, height: 600, kind: .png)
+    let before = try? Data(contentsOf: photo)
+    // Two faces, where the checks say they are.
+    let faces = [CGRect(x: 200, y: 150, width: 100, height: 120), CGRect(x: 520, y: 300, width: 150, height: 150)]
+    let areas = faces.map { $0.insetBy(dx: -$0.width * 0.2, dy: -$0.height * 0.2) }
+    let tool = BlurFaces(finder: { _ in faces })
+    let shown = { (style: String) in tool.options[1].when?(Settings(["style": style])) ?? true }
+    check(shown("blur") && shown("pixels") && !shown("block"), "the amount is asked for a blur and for squares, and not for a block")
+
+    /// The picture after hiding, with what changed outside the areas round the faces and the look of each face.
+    func hidden(_ changes: [String: String]) -> (now: Pixels, outside: Int, note: String)? {
+        guard let made = run(tool, [photo], changes).first, let file = made.file, let was = Pixels(photo), let now = Pixels(file) else { return nil }
+        let outside = change(from: was, to: now) { x, y in !areas.contains { $0.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) } }.count
+        return (now, outside, made.note)
+    }
+    guard let was = Pixels(photo) else { check(false, "the picture to hide faces in can be read"); return }
+    print("     as drawn, a face: \(shades(was, faces[0])) colours, neighbours up to \(roughness(was, faces[0])) of 255 apart")
+
+    if let block = hidden(["style": "block"]) {
+        check(block.note == "2 faces", "Blur Faces says how many faces it hid")
+        check(faces.allSatisfy { shades(block.now, $0) == 1 } && areas.allSatisfy { shades(block.now, $0.insetBy(dx: 1, dy: 1)) == 1 } && block.now[250, 210] == [0, 0, 0, 255], "a block covers each face, and a fifth more on every side, in solid black")
+        check(block.outside == 0, "and not a pixel is changed outside those areas")
+    } else {
+        check(false, "Blur Faces covers faces with a block")
+    }
+    if let squares = hidden(["style": "pixels"]), let fine = hidden(["style": "pixels", "amount": "10"]), let coarse = hidden(["style": "pixels", "amount": "100"]) {
+        let counts = [fine, squares, coarse].map { shades($0.now, areas[0]) }
+        print("     as squares, colours left in the first area at 10%, 50% and 100%: \(counts)")
+        check(squares.outside == 0 && fine.outside == 0 && coarse.outside == 0 && squares.now.furthest(from: was) > 60, "squares change the faces and nothing outside their areas")
+        check(counts[0] <= 12 * 15 && counts[0] > counts[1] && counts[1] > counts[2] && counts[2] <= 12, "a higher amount leaves fewer, larger squares: from a dozen across down to three")
+        let gap = average(squares.now, faces[1]).apart(from: average(was, faces[1]))
+        print("     the average colour of a face in squares is \(gap) of 255 from what it was")
+        check(gap <= 12, "and the squares are the colours that were there, averaged")
+    } else {
+        check(false, "Blur Faces breaks faces into squares")
+    }
+    if let blur = hidden([:]), let light = hidden(["amount": "10"]), let heavy = hidden(["amount": "100"]) {
+        let rough = [light, blur, heavy].map { roughness($0.now, faces[0]) }
+        print("     blurred, neighbours inside a face at 10%, 50% and 100%: up to \(rough) of 255 apart")
+        check(blur.note == "2 faces" && blur.outside == 0 && light.outside == 0 && heavy.outside == 0, "a blur changes nothing outside the areas round the faces")
+        check(rough[1] * 8 < roughness(was, faces[0]) && rough[0] >= rough[1] && rough[1] >= rough[2], "inside a face it is smooth, where the picture was full of detail, and smoother the higher the amount")
+        check(average(blur.now, faces[1]).apart(from: average(was, faces[1])) <= 12, "and the blur is made of the colours that were there")
+        // Just inside the area the blur has all but faded out; just inside the face it is whole.
+        let edge = (165...175).map { y in blur.now[181, y].apart(from: was[181, y]) }.max() ?? 255
+        print("     one pixel inside the area's edge the blur moves a colour by at most \(edge) of 255")
+        check(edge <= 12, "the blur fades out towards the edge of its area instead of ending in a hard line")
+    } else {
+        check(false, "Blur Faces blurs faces")
+    }
+
+    // Faces at the edge of the picture, and off it.
+    let edged = BlurFaces(finder: { _ in [CGRect(x: -40, y: 250, width: 100, height: 100), CGRect(x: 805, y: 100, width: 50, height: 50)] })
+    if let made = run(edged, [photo]).first, let now = made.file.flatMap({ Pixels($0) }) {
+        let side = CGRect(x: 0, y: 250, width: 60, height: 100)
+        let moved = change(from: was, to: now) { x, y in x == 0 && y >= 250 && y < 350 }.count
+        print("     a face running off the left side: neighbours up to \(roughness(now, side)) apart (\(roughness(was, side)) before), \(moved) of the 100 pixels on the very edge changed")
+        let beside = change(from: was, to: now) { x, _ in x >= 700 }.count
+        check(made.note == "1 face" && roughness(now, side) * 8 < roughness(was, side) && moved > 80, "a face that runs off the side is hidden right up to the side")
+        check(beside == 0, "and one just off the picture is not counted, nor is anything hidden beside it")
+    } else {
+        check(false, "a face at the edge of the picture can be hidden")
+    }
+    let nobody = run(BlurFaces(finder: { _ in [] }), [photo]).first
+    check(nobody?.failed == false && nobody?.note == "No faces found" && nobody?.file.flatMap { try? Data(contentsOf: $0) } == before, "a picture with no faces is passed on untouched, with the note \"No faces found\"")
+
+    // The file stays what it was.
+    let sideways = Fixture.photo("faces-turned.jpg", gps: true, turn: 6)
+    let spot = CGRect(x: 800, y: 1200, width: 200, height: 200)
+    if let file = run(BlurFaces(finder: { _ in [spot] }), [sideways], ["style": "block"]).first?.file, let turned = Pixels(sideways), let now = Pixels(file, upright: false) {
+        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotkit", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
+        let dark = now[900, 1300].prefix(3).max() ?? 255, far = [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9)].map { now.patch($0.0, $0.1).apart(from: turned.patch($0.0, $0.1)) }.max() ?? 255
+        check(dark <= 8 && far <= 6, "with the face hidden where it is in the photo as shown, and the rest as it was")
+    } else {
+        check(false, "a photo taken sideways can have a face hidden")
+    }
+    let wideFace = CGRect(x: 100, y: 75, width: 200, height: 150)
+    let rich = deep("faces-deep.png")
+    if let file = run(BlurFaces(finder: { _ in [wideFace] }), [rich]).first?.file, let old = Pixels(rich), let now = Pixels(file) {
+        let depth = details(file)[kCGImagePropertyDepth] as? Int, colour = details(file)[kCGImagePropertyProfileName] as? String
+        check(depth == 16 && colour?.contains("P3") == true, "a picture with deep, wide colour keeps it")
+        let gap = average(now, wideFace.insetBy(dx: 40, dy: 30)).apart(from: average(old, wideFace.insetBy(dx: 40, dy: 30)))
+        let outside = change(from: old, to: now) { x, y in !wideFace.insetBy(dx: -40, dy: -30).contains(CGPoint(x: x, y: y)) }.count
+        print("     blurred in deep colour, the middle of the face is \(gap) of 255 from what it was on average, neighbours up to \(roughness(now, wideFace)) apart (\(roughness(old, wideFace)) before), \(outside) pixels changed outside its area")
+        check(gap <= 4 && roughness(now, wideFace) <= roughness(old, wideFace) + 2 && outside == 0, "and its blur is of the right colours, in the right place")
+    } else {
+        check(false, "a picture with deep, wide colour can have a face hidden")
+    }
+    let grey = greyed("faces-grey.png")
+    if let file = run(BlurFaces(finder: { _ in [wideFace] }), [grey]).first?.file, let old = Pixels(grey), let now = Pixels(file) {
+        check(details(file)[kCGImagePropertyColorModel] as? String == "Gray" && roughness(now, wideFace) <= 6 && average(now, wideFace).apart(from: average(old, wideFace)) <= 12, "a black and white picture stays black and white, blurred the same way")
+    } else {
+        check(false, "a black and white picture can have a face hidden")
+    }
+    let clear = Fixture.photo("faces-clear.png", width: 800, height: 600, kind: .png, alpha: true)
+    let corner = run(BlurFaces(finder: { _ in [CGRect(x: 0, y: 0, width: 100, height: 100)] }), [clear], ["style": "block"]).first?.file.flatMap { Pixels($0) }
+    check(corner.map { $0[10, 10] == [0, 0, 0, 255] && $0[790, 10][3] == 0 && $0[400, 300][3] == 255 } == true, "in a see-through PNG a block is solid even over a clear corner, and the rest stays see-through")
+    for (name, type) in [("faces-b.heic", UTType.heic), ("faces-b.tiff", .tiff)] {
+        let made = run(tool, [Fixture.photo(name, width: 800, height: 600, kind: type)]).first?.file
+        check(made.map { kind($0) == type && size(of: $0) == "800x600" } == true, "\(type.preferredFilenameExtension?.uppercased() ?? "") stays \(type.preferredFilenameExtension?.uppercased() ?? "")")
+    }
+
+    // The real finder. No photograph of anyone is used: the people are drawn from the emoji font.
+    let real = BlurFaces()
+    let unseen = run(real, [photo]).first
+    check(unseen?.note == "No faces found" && unseen?.file.flatMap { try? Data(contentsOf: $0) } == before, "Vision finds no face in a picture of shapes, which is passed on untouched")
+    var seen: [(emoji: String, face: CGRect)] = []
+    for (emoji, name) in people {
+        guard let found = try? BlurFaces.faces(in: person(emoji, side: 1024)) else { continue }
+        print("     \(name), drawn 1024 square: \(found.map { "a face \(Int($0.width)) wide at \(Int($0.minX)), \(Int($0.minY))" }.joined(separator: ", "))\(found.isEmpty ? "no face" : "")")
+        if found.count == 1 { seen.append((emoji, found[0])) }
+    }
+    check(!seen.isEmpty, "Vision finds the face of a person drawn large from the emoji font")
+    if let first = seen.first {
+        let drawn = saved(person(first.emoji, side: 1024), "faces-person.png")
+        let area = first.face.insetBy(dx: -first.face.width * 0.2, dy: -first.face.height * 0.2).integral
+        check(abs(first.face.midX - 512) < 120 && abs(first.face.midY - 512) < 220 && first.face.width > 200 && first.face.width < 700, "and the rectangle it gives is over the face: in the middle of the picture and a good part of its size")
+        for style in ["blur", "pixels", "block"] {
+            guard let made = run(real, [drawn], ["style": style]).first, let old = Pixels(drawn), let now = made.file.flatMap({ Pixels($0) }) else {
+                check(false, "the real finder hides a drawn face with \(style)"); continue
+            }
+            let outside = change(from: old, to: now) { x, y in !area.contains(CGPoint(x: x, y: y)) }.count
+            let inside = change(from: old, to: now, over: 40) { x, y in first.face.contains(CGPoint(x: x, y: y)) }.count
+            print("     \(style): \(made.note), \(inside) pixels of the face changed a good deal, \(outside) changed outside its area")
+            let gone = style == "block" ? shades(now, area) == 1 : style == "pixels" ? shades(now, area) <= 12 * 15 : roughness(now, first.face) * 4 < roughness(old, first.face)
+            check(made.note == "1 face" && outside == 0 && inside > 2000 && gone,
+                  "found by Vision, the drawn face is hidden with \(style == "pixels" ? "squares" : "a \(style)") and nothing else is touched")
+        }
+    }
+    let crowd = (0..<12).map { saved(person(people[$0 % 3].emoji, side: 420 + $0 * 40), "faces-many-\($0).png") }
+    let together = run(real, crowd)
+    print("     a dozen drawn people at once: \(together.map(\.note))")
+    check(sameAtOnce(real, crowd), "a dozen pictures searched by Vision at once come out the same as each done alone")
+    check(sameAtOnce(tool, several("faces-many-drawn")), "and a dozen with faces to hide do too")
+
+    check(run(tool, [Fixture.text("faces-not.png", "hello")]).first?.failed == true, "a file that is not a picture fails")
+    check(before != nil && (try? Data(contentsOf: photo)) == before, "the original is unchanged")
+}
+
+// MARK: Reading these results back
+
+/// What changed between two pictures: how many pixels, and the box round them.
+private struct Change {
+    var count = 0, left = Int.max, top = Int.max, right = -1, bottom = -1
+    var width: Int { max(right - left + 1, 0) }
+    var height: Int { max(bottom - top + 1, 0) }
+
+    mutating func add(_ x: Int, _ y: Int) {
+        count += 1
+        left = min(left, x)
+        right = max(right, x)
+        top = min(top, y)
+        bottom = max(bottom, y)
+    }
+}
+
+/// The pixels of `now` that differ from `was` by more than `least` in any colour, among those `inside` allows.
+private func change(from was: Pixels, to now: Pixels, over least: Int = 0, inside: ((Int, Int) -> Bool)? = nil) -> Change {
+    var found = Change()
+    guard was.width == now.width, was.height == now.height else { return found }
+    for y in 0..<was.height {
+        for x in 0..<was.width {
+            let start = (y * was.width + x) * 4
+            var most = 0
+            for part in 0..<4 { most = max(most, abs(Int(was.bytes[start + part]) - Int(now.bytes[start + part]))) }
+            if most > least, inside?(x, y) ?? true { found.add(x, y) }
+        }
+    }
+    return found
+}
+
+/// The least and the most red any pixel of a picture has.
+private func reds(_ pixels: Pixels) -> (least: Int, most: Int) {
+    var least = 255, most = 0
+    for index in 0..<pixels.width * pixels.height {
+        least = min(least, Int(pixels.bytes[index * 4]))
+        most = max(most, Int(pixels.bytes[index * 4]))
+    }
+    return (least, most)
+}
+
+/// The box round every pixel of a picture whose red, green and blue pass a test.
+private func found(in pixels: Pixels, _ passes: (Int, Int, Int) -> Bool) -> Change {
+    var found = Change()
+    for y in 0..<pixels.height {
+        for x in 0..<pixels.width {
+            let start = (y * pixels.width + x) * 4
+            if passes(Int(pixels.bytes[start]), Int(pixels.bytes[start + 1]), Int(pixels.bytes[start + 2])) { found.add(x, y) }
+        }
+    }
+    return found
+}
+
+/// The box round everything red in a picture.
+private func red(in pixels: Pixels) -> Change {
+    found(in: pixels) { red, green, _ in red - green > 40 }
+}
+
+/// The pixels of a picture inside a rectangle measured from the top left.
+private func walk(_ pixels: Pixels, in box: CGRect, _ body: (Int, Int) -> Void) {
+    let whole = box.integral.intersection(CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
+    guard !whole.isEmpty else { return }
+    for y in Int(whole.minY)..<Int(whole.maxY) { for x in Int(whole.minX)..<Int(whole.maxX) { body(x, y) } }
+}
+
+/// How many different colours a part of a picture has.
+private func shades(_ pixels: Pixels, _ box: CGRect) -> Int {
+    var found = Set<UInt32>()
+    walk(pixels, in: box) { x, y in
+        let start = (y * pixels.width + x) * 4
+        found.insert(UInt32(pixels.bytes[start]) << 16 | UInt32(pixels.bytes[start + 1]) << 8 | UInt32(pixels.bytes[start + 2]))
+    }
+    return found.count
+}
+
+/// The most any colour differs between two pixels side by side in a part of a picture.
+private func roughness(_ pixels: Pixels, _ box: CGRect) -> Int {
+    var most = 0
+    let inner = box.integral.insetBy(dx: 1, dy: 1)
+    walk(pixels, in: inner) { x, y in
+        guard x + 1 < Int(inner.maxX) else { return }
+        let start = (y * pixels.width + x) * 4
+        for part in 0..<3 { most = max(most, abs(Int(pixels.bytes[start + part]) - Int(pixels.bytes[start + 4 + part]))) }
+    }
+    return most
+}
+
+/// The average colour of a part of a picture.
+private func average(_ pixels: Pixels, _ box: CGRect) -> [Int] {
+    var sums = [0, 0, 0], count = 0
+    walk(pixels, in: box) { x, y in
+        let start = (y * pixels.width + x) * 4
+        for part in 0..<3 { sums[part] += Int(pixels.bytes[start + part]) }
+        count += 1
+    }
+    return sums.map { $0 / max(count, 1) }
+}
+
+/// Everything a result holds: the bytes of a file, or of every file in a folder by its name.
+private func contents(_ url: URL) -> [String: Data] {
+    guard url.isFolder else { return ["": (try? Data(contentsOf: url)) ?? Data()] }
+    var found: [String: Data] = [:]
+    let walker = FileManager.default.enumerator(atPath: url.path)
+    while let name = walker?.nextObject() as? String {
+        let file = url.appendingPathComponent(name)
+        if !file.isFolder { found[name] = (try? Data(contentsOf: file)) ?? Data() }
+    }
+    return found
+}
+
+/// Runs a tool on a dozen pictures at once, then on each alone, and says whether every result is the same.
+private func sameAtOnce(_ tool: FileTool, _ inputs: [URL], _ changes: [String: String] = [:]) -> Bool {
+    let together = run(tool, inputs, changes)
+    guard inputs.count == 12, together.count == 12 else { return false }
+    for (index, input) in inputs.enumerated() {
+        guard let alone = run(tool, [input], changes).first, let one = together[index].file, let other = alone.file,
+              !together[index].failed, !alone.failed, together[index].note == alone.note,
+              one.lastPathComponent == other.lastPathComponent, !contents(one).isEmpty, contents(one) == contents(other)
+        else {
+            print("     \(input.lastPathComponent) came out differently: \(together[index].note)")
+            return false
+        }
+    }
+    return true
+}
+
+/// The pictures inside an icon file: how many pixels across each is, its dots to the inch, the
+/// colours at its corners, and whether its very corner is see-through.
+private func pictures(in url: URL) -> [(side: Int, dots: Int, look: String, clear: Bool)] {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return [] }
+    return (0..<CGImageSourceGetCount(source)).compactMap { index in
+        guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+        let about = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
+        let width = image.width
+        var bytes = [UInt8](repeating: 0, count: width * image.height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: image.height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colours,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: image.height))
+        }
+        func pixel(_ x: Int, _ y: Int) -> [Int] { (0..<4).map { Int(bytes[(y * width + x) * 4 + $0]) } }
+        let near = width / 5, far = width - 1 - near
+        let look = [pixel(near, near), pixel(far, near), pixel(near, far), pixel(far, far)].map(name).joined(separator: " ")
+        return (width, Int((about[kCGImagePropertyDPIWidth] as? Double ?? 72).rounded()), look, pixel(0, 0)[3] == 0)
+    }
+}
+
+/// The names of the parts of an icns file, in the order they are stored.
+private func parts(of url: URL) -> [String] {
+    guard let data = try? Data(contentsOf: url), data.count >= 8, String(bytes: data.prefix(4), encoding: .ascii) == "icns" else { return [] }
+    var found: [String] = [], at = 8
+    while at + 8 <= data.count {
+        let length = data[at + 4..<at + 8].reduce(0) { $0 << 8 | Int($1) }
+        found.append(String(bytes: data[at..<at + 4], encoding: .macOSRoman) ?? "?")
+        guard length >= 8 else { break }
+        at += length
+    }
+    return found
+}
+
+/// The sizes a favicon's own list says it holds.
+private func listed(in url: URL) -> [Int] {
+    guard let data = try? Data(contentsOf: url), data.count >= 6, data[0] == 0, data[1] == 0, data[2] == 1, data[3] == 0 else { return [] }
+    let count = Int(data[4]) | Int(data[5]) << 8
+    return (0..<count).compactMap { index in
+        let entry = 6 + index * 16
+        guard entry + 16 <= data.count, data[entry] == data[entry + 1] else { return nil }
+        return data[entry] == 0 ? 256 : Int(data[entry])
+    }
+}
+
+/// The colour kind written in a PNG file: 2 is colour with nothing see-through, 6 is colour that can be.
+private func colours(of url: URL) -> Int? {
+    guard let data = try? Data(contentsOf: url), data.count > 25, data.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) else { return nil }
+    return Int(data[25])
+}
+
+/// A shape filled in white on black, 1024 square: how solid each pixel is.
+private func shape(_ path: CGPath) -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: 1024 * 1024)
+    bytes.withUnsafeMutableBytes { buffer in
+        let context = CGContext(
+            data: buffer.baseAddress, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 1024, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        )
+        context?.setFillColor(gray: 1, alpha: 1)
+        context?.addPath(path)
+        context?.fillPath()
+    }
+    return bytes
+}
+
+// MARK: Pictures made for these checks
+
+/// A picture saved at a quality of its own.
+private func stored(_ image: CGImage, _ name: String, kind: UTType, quality: Double) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    let target = CGImageDestinationCreateWithURL(url as CFURL, kind.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+    CGImageDestinationFinalize(target)
+    return url
+}
+
+/// A shaded red ball, 300 across, on a plain pale wall, with its middle at a point measured from the top left.
+private func ball(_ name: String, width: Int, height: Int, at x: Int, _ y: Int) -> URL {
+    saved(drawn(width, height) { context in
+        fill(context, 0.93, 0.93, 0.9, CGRect(x: 0, y: 0, width: width, height: height))
+        let shades = [
+            CGColor(srgbRed: 1, green: 0.55, blue: 0.4, alpha: 1), CGColor(srgbRed: 0.75, green: 0.1, blue: 0.1, alpha: 1),
+            CGColor(srgbRed: 0.35, green: 0.02, blue: 0.05, alpha: 1),
+        ] as CFArray
+        // A canvas counts up from the bottom.
+        let middle = CGPoint(x: x, y: height - y)
+        context.addEllipse(in: CGRect(x: middle.x - 150, y: middle.y - 150, width: 300, height: 300))
+        context.clip()
+        context.drawRadialGradient(
+            CGGradient(colorsSpace: colours, colors: shades, locations: [0, 0.6, 1])!, startCenter: CGPoint(x: middle.x - 40, y: middle.y + 50),
+            startRadius: 0, endCenter: middle, endRadius: 170, options: [.drawsAfterEndLocation]
+        )
+    }, name)
+}
+
+/// 1600 by 900 of one colour sliding gently into another, with nothing in it to look at.
+private func sloped(_ name: String) -> URL {
+    saved(drawn(1600, 900) { context in
+        let ends = [CGColor(srgbRed: 0.1, green: 0.3, blue: 0.7, alpha: 1), CGColor(srgbRed: 0.95, green: 0.6, blue: 0.2, alpha: 1)] as CFArray
+        context.drawLinearGradient(CGGradient(colorsSpace: colours, colors: ends, locations: [0, 1])!, start: .zero, end: CGPoint(x: 1600, y: 900), options: [])
+    }, name)
+}
+
+/// A detailed picture, 400 by 300, on a white sheet of 520 by 380: 70 in from the left and 30 down from the top.
+private func framed(_ name: String, kind: UTType = .png, quality: Double = 0.95) -> URL {
+    stored(drawn(520, 380) { context in
+        fill(context, 1, 1, 1, CGRect(x: 0, y: 0, width: 520, height: 380))
+        context.draw(Fixture.drawing(width: 400, height: 300), in: CGRect(x: 70, y: 50, width: 400, height: 300))
+    }, name, kind: kind, quality: quality)
+}
+
+/// 400 by 300: a detailed picture 220 tall with a black bar 40 tall above and below it.
+private func barred(_ name: String) -> URL {
+    saved(drawn(400, 300) { context in
+        context.draw(Fixture.drawing(width: 400, height: 220), in: CGRect(x: 0, y: 40, width: 400, height: 220))
+    }, name)
+}
+
+/// 300 by 260 of nothing, with a detailed picture of 200 by 150 in it, 60 from the left and 40 from the top.
+private func padded(_ name: String) -> URL {
+    let context = CGContext(
+        data: nil, width: 300, height: 260, bitsPerComponent: 8, bytesPerRow: 0, space: colours, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    context.draw(Fixture.drawing(width: 200, height: 150), in: CGRect(x: 60, y: 70, width: 200, height: 150))
+    return saved(context.makeImage()!, name)
+}
+
+/// 900 by 600 of black (0) or white (1).
+private func shade(_ name: String, _ white: CGFloat) -> URL {
+    saved(drawn(900, 600) { fill($0, white, white, white, CGRect(x: 0, y: 0, width: 900, height: 600)) }, name)
+}
+
+/// Red at the top left, green top right, blue bottom left and yellow bottom right, with a white
+/// strip down each side if asked for.
+private func quartered(_ name: String, width: Int, height: Int, strip: Int = 0) -> URL {
+    saved(drawn(width, height) { context in
+        fill(context, 1, 1, 1, CGRect(x: 0, y: 0, width: width, height: height))
+        let half = CGFloat(width - strip * 2) / 2, tall = CGFloat(height) / 2, left = CGFloat(strip)
+        // A canvas counts up from the bottom.
+        fill(context, 1, 0, 0, CGRect(x: left, y: tall, width: half, height: tall))
+        fill(context, 0, 1, 0, CGRect(x: left + half, y: tall, width: half, height: tall))
+        fill(context, 0, 0, 1, CGRect(x: left, y: 0, width: half, height: tall))
+        fill(context, 1, 1, 0, CGRect(x: left + half, y: 0, width: half, height: tall))
+    }, name)
+}
+
+/// 400 by 300 in shades of grey alone, with plenty of detail.
+private func greyed(_ name: String) -> URL {
+    let context = CGContext(
+        data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!,
+        bitmapInfo: CGImageAlphaInfo.none.rawValue
+    )!
+    context.draw(Fixture.drawing(width: 400, height: 300), in: CGRect(x: 0, y: 0, width: 400, height: 300))
+    return saved(context.makeImage()!, name)
+}
+
+/// A dozen detailed pictures, each a different size. `border` puts a white border round each.
+private func several(_ name: String, border: Bool = false) -> [URL] {
+    (0..<12).map { index in
+        let width = 240 + index * 20, height = 200 + index * 12
+        guard border else { return Fixture.photo("\(name)-\(index).png", width: width, height: height, kind: .png) }
+        return saved(drawn(width + 40, height + 30) { context in
+            fill(context, 1, 1, 1, CGRect(x: 0, y: 0, width: width + 40, height: height + 30))
+            context.draw(Fixture.drawing(width: width, height: height), in: CGRect(x: 25, y: 10, width: width, height: height))
+        }, "\(name)-\(index).png")
+    }
+}
+
+/// People in the emoji font, by their code points, with what each is.
+private let people: [(emoji: String, name: String)] = [
+    ("\u{1F64E}", "a person pouting"), ("\u{1F46E}", "a police officer"), ("\u{1F9D1}\u{1F3FB}", "a person with light skin"),
+    ("\u{1F481}\u{200D}\u{2640}\u{FE0F}", "a woman tipping her hand"),
+]
+
+/// A person drawn large from the emoji font in the middle of a plain backdrop.
+private func person(_ emoji: String, side: Int) -> CGImage {
+    drawn(side, side) { context in
+        fill(context, 0.85, 0.85, 0.85, CGRect(x: 0, y: 0, width: side, height: side))
+        let font = CTFontCreateWithName("Apple Color Emoji" as CFString, CGFloat(side) * 0.7, nil)
+        let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, emoji as CFString, [kCTFontAttributeName: font] as CFDictionary))
+        context.textPosition = .zero
+        let ink = CTLineGetImageBounds(line, context)
+        context.textPosition = CGPoint(x: (CGFloat(side) - ink.width) / 2 - ink.minX, y: (CGFloat(side) - ink.height) / 2 - ink.minY)
+        CTLineDraw(line, context)
+    }
 }
