@@ -82,7 +82,7 @@ xcodebuild -project Dotkit.xcodeproj -scheme Dotkit -configuration Release build
 Every tool is run with no app on files made up for the purpose, and what comes out is read back. Nothing outside the folder you give is touched.
 
 ```bash
-swiftc -O $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
+swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
 ```
 
 The app can also take a picture of itself with a tool open and files in it. The switches are listed in `Dotkit/App/AppDelegate.swift`.

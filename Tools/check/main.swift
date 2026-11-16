@@ -1,7 +1,7 @@
 // Runs every tool with no app, on made-up files, and checks what comes out.
 //
 // All of it:
-//   swiftc -O $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
+//   swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
 //
 // One shelf (here Images), which only needs that shelf's folder to compile:
 //   swiftc -O -D ONLY_IMAGES Dotkit/Core/Kit/*.swift Dotkit/Core/Images/*.swift \
@@ -29,6 +29,14 @@ checkFiles()
 checkDeveloper()
 #elseif ONLY_SCREENS
 checkScreens()
+#elseif ONLY_MAC
+checkMac()
+#elseif ONLY_GIF
+checkGIF()
+#elseif ONLY_LOCK
+checkLock()
+#elseif ONLY_APPS
+checkApps()
 #else
 checkImages()
 checkPDF()
@@ -37,6 +45,10 @@ checkText()
 checkFiles()
 checkDeveloper()
 checkScreens()
+checkMac()
+checkGIF()
+checkLock()
+checkApps()
 section("Catalog")
 check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
 check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")

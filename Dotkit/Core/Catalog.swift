@@ -3,7 +3,7 @@ import Foundation
 /// Every tool in the app, shelf by shelf.
 enum Catalog {
     static let all: [Tool] = ImagesShelf.tools + PDFShelf.tools + MediaShelf.tools + TextShelf.tools
-        + FilesShelf.tools + DeveloperShelf.tools + ScreensShelf.tools
+        + FilesShelf.tools + MacShelf.tools + DeveloperShelf.tools + ScreensShelf.tools
 
     static func tool(_ id: String) -> Tool? {
         all.first { $0.info.id == id }
