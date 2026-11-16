@@ -977,6 +977,8 @@ private func checkDiskSpeed() {
     check(swept != nil && inside(littered) == [other.lastPathComponent] && inside(other) == ["readme.txt"], "a test file left by a run that was cut short is removed by the next run there, and a folder that only shares the name is left alone")
     check(DiskSpeed.short(2847.3) == "2847" && DiskSpeed.short(94.56) == "94.6" && DiskSpeed.short(7.251) == "7.25" && DiskSpeed.sizes.map(\.name) == ["256 MB", "1 GB", "4 GB"]
         && DiskSpeed.sizes.map(\.bytes) == [256_000_000, 1_000_000_000, 4_000_000_000], "speeds are written short, and the sizes on offer are 256 MB, 1 GB and 4 GB")
+}
+
 // MARK: Record Audio
 
 /// Sound as a microphone hands it over: a note of `pitch`, in pieces of 1,024 samples, each timed
