@@ -32,7 +32,13 @@ struct ExtractPages: EachFileTool {
             if pages.isEmpty { throw Problem("That would remove every page of \(input.lastPathComponent). Leave at least one.") }
         }
         let place = job.place(like: input)
-        try PDFPages.save(PDFPages.copy(pages, of: document), to: place, for: job)
+        if document.isEncrypted {
+            try PDFPages.save(PDFPages.copy(pages, of: document), to: place, for: job)
+        } else {
+            // Taken apart and put together again, so that links between the pages kept still lead to
+            // the right page and the contents list is kept. Copying pages one by one loses both.
+            try PageOrder.save(input, steps: pages.map { PageOrder.Step(page: $0 - 1) }, to: place)
+        }
         return Output(source: input, file: place, note: PDFPages.count(pages.count, "page", "pages"))
     }
 }

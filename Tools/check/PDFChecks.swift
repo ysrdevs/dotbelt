@@ -57,6 +57,7 @@ func checkPDF() {
     checkDocumentsToPDF()
     checkPageOrder()
     checkSignature()
+    checkLinksKept()
 }
 
 // MARK: - What the checks below share
@@ -1789,4 +1790,57 @@ private func checkSignature() {
     check(refused([], on: hand) == "There is no signature to add." && refused([past], on: hand) == "sign-hand.pdf has 3 pages, and a signature was put on a page past the end." && refused([flatBox], on: hand) == "A signature has no size.", "no signature, a page past the end and a box of no size are refused: \(refused([past], on: hand))")
     check(refused([marks[0]], on: locked) == "sign-locked.pdf needs a password. Unlock it first." && refused([marks[0]], on: locked, password: "nope") == "That is not the password for sign-locked.pdf.", "a locked PDF with no password or a wrong one is refused")
     check(kept.same, "signing leaves the originals alone")
+}
+
+// MARK: Links and contents kept by Merge, Extract and Split
+
+/// Where the links between pages of a PDF lead, as "from>to" by page number, and where its contents
+/// entries lead, as "label>page".
+private func leads(_ url: URL?) -> (links: [String], contents: [String], web: Int) {
+    guard let url, let document = PDFDocument(url: url) else { return ([], [], 0) }
+    var links: [String] = [], contents: [String] = [], web = 0
+    for index in 0..<document.pageCount {
+        for note in document.page(at: index)?.annotations ?? [] where note.type == "Link" {
+            if let page = (note.action as? PDFActionGoTo)?.destination.page ?? note.destination?.page {
+                links.append("\(index + 1)>\(document.index(for: page) + 1)")
+            } else if note.url != nil || note.action is PDFActionURL {
+                web += 1
+            }
+        }
+    }
+    func walk(_ item: PDFOutline?) {
+        guard let item else { return }
+        for index in 0..<item.numberOfChildren {
+            let child = item.child(at: index)
+            if let page = child?.destination?.page { contents.append("\(child?.label ?? "?")>\(document.index(for: page) + 1)") }
+            walk(child)
+        }
+    }
+    walk(document.outlineRoot)
+    return (links.sorted(), contents, web)
+}
+
+/// Copying pages one at a time, as these three tools once did, sent every link between pages to the
+/// first page and lost the contents list.
+private func checkLinksKept() {
+    section("Links and contents kept")
+    let hand = handmade("links-hand.pdf"), plain = Fixture.pdf("links-plain.pdf", pages: 2)
+    let before = leads(hand)
+    check(before.links == ["1>2", "1>3"] && before.contents == ["Start>1", "End>3"] && before.web == 1, "the PDF to try has links to pages 2 and 3, a web link and two contents entries")
+
+    let merged = run(MergePDF(), [hand, plain, hand]).first?.file, after = leads(merged)
+    print("     merged: links \(after.links), contents \(after.contents), web links \(after.web)")
+    check(after.links == ["1>2", "1>3", "6>7", "6>8"], "merged, each link still leads to its own page, in the first copy and in the second")
+    check(after.contents == ["Start>1", "End>3", "Start>6", "End>8"] && after.web == 2, "and the contents lists of both are kept, and the web links")
+    let pages = merged.flatMap { PDFDocument(url: $0) }
+    check(pages?.pageCount == 8 && pages?.page(at: 0)?.string == PDFDocument(url: hand)?.page(at: 0)?.string, "with every page and its words")
+    check(leads(run(MergePDF(), [plain, plain]).first?.file).links.isEmpty, "PDFs with no links merge as before")
+
+    let kept = leads(run(ExtractPages(), [hand], ["pages": "1,3"]).first?.file)
+    check(kept.links == ["1>2"] && kept.contents == ["Start>1", "End>2"] && kept.web == 1, "Extract Pages 1 and 3: the link to page 3 leads to it in its new place, and the link to the page left out is gone")
+
+    let parts = run(SplitPDF(), [hand], ["how": "ranges", "ranges": "1-2, 3"]).first?.file
+    let files = ((try? FileManager.default.contentsOfDirectory(at: parts ?? scratch, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    check(files.count == 2 && leads(files.first).links == ["1>2"] && leads(files.last).links.isEmpty && leads(files.last).contents == ["End>1"], "Split into 1-2 and 3: the link inside the first part still works")
+    check(PDFDocument(url: hand)?.pageCount == 3 && leads(hand).links == before.links, "the original is unchanged")
 }

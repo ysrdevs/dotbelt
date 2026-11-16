@@ -47,7 +47,12 @@ struct SplitPDF: EachFileTool {
             for (index, pages) in parts.enumerated() {
                 try job.check()
                 let file = folder.appendingPathComponent(PDFPages.name(name, index + 1, of: parts.count, "pdf"))
-                try PDFPages.save(PDFPages.copy(pages, of: document), to: file)
+                if document.isEncrypted {
+                    try PDFPages.save(PDFPages.copy(pages, of: document), to: file)
+                } else {
+                    // Kept as it is in the original, so links between the pages of a part still work.
+                    try PageOrder.save(input, steps: pages.map { PageOrder.Step(page: $0 - 1) }, to: file)
+                }
                 job.progress(Double(index + 1) / Double(parts.count))
             }
         } catch {
