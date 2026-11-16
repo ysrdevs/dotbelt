@@ -306,16 +306,20 @@ final class MP3File {
     private let file: FileHandle
     private let place: URL
     private let channels: Int
+    /// Where the sound begins in the file, after the note that says what it is.
+    private let start: UInt64
     private var packed = [UInt8](repeating: 0, count: 16384)
 
     /// Starts an MP3 at `place` for sound of `rate` samples a second with one or two channels, at
     /// `kbps` thousand bits a second. Rates MP3 cannot hold are brought to the nearest it can.
-    init(at place: URL, rate: Double, channels: Int, kbps: Int) throws {
+    /// `opening` is the note of the title, the artist and so on, which goes before the sound.
+    init(at place: URL, rate: Double, channels: Int, kbps: Int, opening: Data = Data()) throws {
         guard let calls = MP3File.calls, let lame = calls.start() else { throw Problem("This copy of \(Look.name) cannot save MP3.") }
         self.calls = calls
         self.lame = lame
         self.place = place
         self.channels = min(max(channels, 1), 2)
+        start = UInt64(opening.count)
         _ = calls.rate(lame, Int32(rate.rounded()))
         _ = calls.channels(lame, Int32(self.channels))
         _ = calls.bits(lame, Int32(kbps))
@@ -325,7 +329,9 @@ final class MP3File {
         MP3File.gate.lock()
         let ready = calls.ready(lame)
         MP3File.gate.unlock()
-        guard ready >= 0, FileManager.default.createFile(atPath: place.path, contents: nil), let file = try? FileHandle(forWritingTo: place) else {
+        guard ready >= 0, FileManager.default.createFile(atPath: place.path, contents: opening), let file = try? FileHandle(forWritingTo: place),
+              (try? file.seekToEnd()) != nil
+        else {
             _ = calls.end(lame)
             self.lame = nil
             try? FileManager.default.removeItem(at: place)
@@ -350,7 +356,7 @@ final class MP3File {
         try write(Int(count))
     }
 
-    /// Writes what is still held back, fills in the note at the start that says how long the sound
+    /// Writes what is still held back, fills in the first piece of the sound, which says how long it
     /// is, and closes the file.
     func finish() throws {
         guard let lame else { return }
@@ -359,7 +365,7 @@ final class MP3File {
         let size = packed.withUnsafeMutableBufferPointer { calls.tag(lame, $0.baseAddress, $0.count) }
         if size > 0, size <= packed.count {
             do {
-                try file.seek(toOffset: 0)
+                try file.seek(toOffset: start)
                 try file.write(contentsOf: Data(packed[0..<size]))
             } catch {
                 throw Problem("The MP3 could not be saved.")

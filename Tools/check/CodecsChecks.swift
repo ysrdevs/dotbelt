@@ -7,6 +7,7 @@
 //     Tools/check/Support.swift Tools/check/CodecsChecks.swift Tools/check/main.swift -o /tmp/dotkit-check-codecs
 
 import AVFoundation
+import AudioToolbox
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -281,6 +282,194 @@ private func checkWebPDetails() {
     }
 }
 
+/// A sound file with details in it: an M4A made here, saved again with a title, an artist, a cover
+/// picture and the rest, in the way Music and other apps keep them.
+private func tagged(_ name: String, title: String, artist: String, cover: Data?) -> URL {
+    let plain = Fixture.audio("plain-" + name, seconds: 2, pitch: 520)
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    func item(_ id: AVMetadataIdentifier, _ value: NSCopying & NSObjectProtocol, kind: CFString? = nil) -> AVMetadataItem {
+        let made = AVMutableMetadataItem()
+        made.identifier = id
+        made.value = value
+        if let kind { made.dataType = kind as String }
+        return made
+    }
+    var details = [
+        item(.iTunesMetadataSongName, title as NSString), item(.iTunesMetadataArtist, artist as NSString),
+        item(.iTunesMetadataAlbum, "Harbour Lights" as NSString), item(.iTunesMetadataAlbumArtist, "The Check Players" as NSString),
+        item(.iTunesMetadataComposer, "A. Tester" as NSString), item(.iTunesMetadataUserGenre, "Sea Shanty" as NSString),
+        item(.iTunesMetadataReleaseDate, "2019-03-01" as NSString), item(.iTunesMetadataUserComment, "Made for the checks." as NSString),
+        item(.iTunesMetadataLyrics, "First line\nSecond line" as NSString),
+        item(.iTunesMetadataTrackNumber, Data([0, 0, 0, 3, 0, 12, 0, 0]) as NSData), item(.iTunesMetadataDiscNumber, Data([0, 0, 0, 1, 0, 2]) as NSData),
+    ]
+    if let cover { details.append(item(.iTunesMetadataCoverArt, cover as NSData, kind: kCMMetadataBaseDataType_JPEG)) }
+    guard let session = AVAssetExportSession(asset: AVURLAsset(url: plain), presetName: AVAssetExportPresetPassthrough) else { return plain }
+    session.outputURL = url
+    session.outputFileType = .m4a
+    session.metadata = details
+    let done = DispatchSemaphore(value: 0)
+    session.exportAsynchronously { done.signal() }
+    done.wait()
+    if session.status != .completed { print("     could not make \(name): \(session.error?.localizedDescription ?? "no reason given")") }
+    return url
+}
+
+/// The details in a sound file, as Dotkit reads them.
+private func details(_ url: URL?) -> SongDetails {
+    guard let url else { return SongDetails() }
+    return (try? Wait.on { await SongDetails.read(AVURLAsset(url: url)) }) ?? SongDetails()
+}
+
+/// The note an MP3 opens with, read by hand: each piece's name and what is in it, and how many bytes
+/// the whole note takes. Nil when the file does not open with one.
+private func opening(_ url: URL?) -> (pieces: [(name: String, body: [UInt8])], length: Int)? {
+    guard let url, let data = try? Data(contentsOf: url) else { return nil }
+    let file = [UInt8](data)
+    guard file.count > 10, file[0] == 0x49, file[1] == 0x44, file[2] == 0x33, file[3] == 3 else { return nil }
+    let size = Int(file[6]) << 21 | Int(file[7]) << 14 | Int(file[8]) << 7 | Int(file[9])
+    guard file[6...9].allSatisfy({ $0 < 0x80 }), 10 + size <= file.count else { return nil }
+    var found: [(String, [UInt8])] = []
+    var at = 10
+    while at + 10 <= 10 + size {
+        let length = Int(file[at + 4]) << 24 | Int(file[at + 5]) << 16 | Int(file[at + 6]) << 8 | Int(file[at + 7])
+        guard at + 10 + length <= 10 + size, let name = String(bytes: file[at..<(at + 4)], encoding: .ascii) else { return nil }
+        found.append((name, Array(file[(at + 10)..<(at + 10 + length)])))
+        at += 10 + length
+    }
+    return at == 10 + size ? (found, 10 + size) : nil
+}
+
+/// What the older sound library in macOS reads from a file: a list of names and values.
+private func older(_ url: URL?) -> [String: String] {
+    var file: AudioFileID?
+    guard let url, AudioFileOpenURL(url as CFURL, .readPermission, 0, &file) == noErr, let file else { return [:] }
+    defer { AudioFileClose(file) }
+    var size = UInt32(MemoryLayout<Unmanaged<CFDictionary>?>.size)
+    var info: Unmanaged<CFDictionary>?
+    guard AudioFileGetProperty(file, kAudioFilePropertyInfoDictionary, &size, &info) == noErr, let found = info?.takeRetainedValue() as? [String: Any] else { return [:] }
+    return found.mapValues { "\($0)" }
+}
+
+/// A copy of a FLAC file with a block of comments written into it by hand, as FLAC lays them out.
+private func labelFLAC(_ plain: URL, as name: String, _ lines: [String]) -> URL? {
+    guard let data = try? Data(contentsOf: plain) else { return nil }
+    let file = [UInt8](data)
+    guard file.count > 8, String(bytes: file[0..<4], encoding: .ascii) == "fLaC" else { return nil }
+    var at = 4, blocks: [(kind: UInt8, body: [UInt8])] = []
+    while at + 4 <= file.count {
+        let head = file[at], length = Int(file[at + 1]) << 16 | Int(file[at + 2]) << 8 | Int(file[at + 3])
+        guard at + 4 + length <= file.count else { return nil }
+        blocks.append((head & 0x7F, Array(file[(at + 4)..<(at + 4 + length)])))
+        at += 4 + length
+        if head & 0x80 != 0 { break }
+    }
+    func four(_ value: Int) -> [UInt8] { (0..<4).map { UInt8((value >> ($0 * 8)) & 0xFF) } }
+    var comments = four(6) + Array("Dotkit".utf8) + four(lines.count)
+    for line in lines { comments += four(line.utf8.count) + Array(line.utf8) }
+    blocks.removeAll { $0.kind == 4 }
+    guard !blocks.isEmpty else { return nil }
+    blocks.insert((4, comments), at: 1)
+    var out = Array("fLaC".utf8)
+    for (index, block) in blocks.enumerated() {
+        let size = block.body.count
+        out += [block.kind | (index == blocks.count - 1 ? 0x80 : 0), UInt8(size >> 16), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF)] + block.body
+    }
+    let url = Fixture.folder.appendingPathComponent(name)
+    return (try? Data(out + file[at...]).write(to: url)) != nil ? url : nil
+}
+
+private func checkMP3Details() {
+    let convert = ConvertAudio()
+    let picture = try? Data(contentsOf: Fixture.photo("mp3-cover.jpg", width: 300, height: 300))
+    let song = tagged("mp3-song.m4a", title: "Low Tide", artist: "Mara Quill", cover: picture)
+    let had = details(song)
+    print("     the M4A says: \(had.title ?? "-") by \(had.artist ?? "-"), on \(had.album ?? "-") (\(had.albumArtist ?? "-")), \(had.genre ?? "-"), \(had.year ?? "-"), track \(had.track ?? "-"), disc \(had.disc ?? "-"), cover \(had.cover?.count ?? 0) bytes")
+    check(had.title == "Low Tide" && had.artist == "Mara Quill" && had.album == "Harbour Lights" && had.track == "3/12" && had.disc == "1/2"
+        && had.year == "2019" && had.genre == "Sea Shanty" && had.cover == picture && picture != nil, "the details of an M4A are read: title, artist, album, track, year, kind of music and cover")
+
+    let made = run(convert, [song], ["format": "mp3", "bitrate": "192"]).first?.file
+    let kept = details(made), note = opening(made)
+    print("     its MP3 opens with a note of \(note?.length ?? 0) bytes: \((note?.pieces ?? []).map { "\($0.name) \($0.body.count)" }.joined(separator: ", "))")
+    check(kept == had && !kept.isEmpty, "an MP3 made from it says everything the M4A said, cover and all")
+    let names = (note?.pieces ?? []).map(\.name)
+    check(names == ["TIT2", "TPE1", "TALB", "TPE2", "TCOM", "TCON", "TYER", "TRCK", "TPOS", "COMM", "USLT", "APIC"]
+        && note?.pieces.first.map { $0.body == [0] + Array("Low Tide".utf8) } == true
+        && note?.pieces.last.map { Array($0.body.suffix(picture?.count ?? 1)) == [UInt8](picture ?? Data()) && $0.body.starts(with: [0] + Array("image/jpeg".utf8) + [0, 3, 0]) } == true,
+          "read by hand, the note holds each detail in its own piece, the title in plain letters and the cover byte for byte")
+    // The sound starts straight after the note, with the piece that says how long it plays.
+    if let made, let note, let bytes = try? Data(contentsOf: made) {
+        let file = [UInt8](bytes), first = Array(file[note.length..<min(note.length + 200, file.count)])
+        let label = String(decoding: first, as: UTF8.self)
+        check(first.count > 4 && first[0] == 0xFF && first[1] & 0xE0 == 0xE0 && (label.contains("Info") || label.contains("Xing")) && abs(playingTime(made) - 2) < 0.06,
+              "the sound begins straight after the note, and the file still says truly how long it plays: \(String(format: "%.3f", playingTime(made))) s")
+        let sound = heard(made)
+        check(sound.form == kAudioFormatMPEGLayer3 && abs(sound.pitch - 520) < 5 && sound.level > 0.2, "and plays the same note as before")
+    } else {
+        check(false, "the MP3 opens with a note of its details")
+    }
+    // A second opinion: the older part of macOS that reads sound files, which is not the part Dotkit asks.
+    let second = older(made)
+    print("     the system's other reader says: \(second.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))")
+    check(second["title"] == "Low Tide" && second["artist"] == "Mara Quill" && second["album"] == "Harbour Lights" && second["genre"] == "Sea Shanty"
+        && (second["track number"] ?? "").hasPrefix("3") && (second["year"] ?? second["recorded date"] ?? "").hasPrefix("2019"),
+          "a different reader, the one in macOS's older sound library, finds the same title, artist, album, track and year")
+
+    // Letters beyond the plain ones.
+    let far = tagged("mp3-far.m4a", title: "Señorita 夜曲 🎷", artist: "Zoë Ångström", cover: nil)
+    let farMade = run(convert, [far], ["format": "mp3"]).first?.file, farKept = details(farMade)
+    check(farKept.title == "Señorita 夜曲 🎷" && farKept.artist == "Zoë Ångström" && farKept == details(far) && farKept.cover == nil,
+          "accents, Chinese and an emoji in the details come through whole")
+    check(older(farMade)["title"] == "Señorita 夜曲 🎷" && older(farMade)["artist"] == "Zoë Ångström", "and the other reader reads them the same")
+
+    // From a FLAC, which keeps its details in yet another way.
+    let lossless = run(convert, [Fixture.audio("mp3-flac-src.wav", seconds: 2, pitch: 300)], ["format": "flac"]).first?.file
+    if let lossless, let labelled = labelFLAC(lossless, as: "mp3-labelled.flac", [
+        "TITLE=Low Tide", "ARTIST=Mara Quill", "ALBUM=Harbour Lights", "TRACKNUMBER=3", "TRACKTOTAL=12", "DISCNUMBER=1", "DATE=2019-03-01",
+        "GENRE=Sea Shanty", "ALBUMARTIST=The Check Players", "COMPOSER=A. Tester",
+    ]) {
+        let fromFLAC = details(run(convert, [labelled], ["format": "mp3"]).first?.file)
+        print("     a FLAC's MP3 says: \(fromFLAC.title ?? "-") by \(fromFLAC.artist ?? "-"), \(fromFLAC.album ?? "-"), track \(fromFLAC.track ?? "-"), disc \(fromFLAC.disc ?? "-"), \(fromFLAC.year ?? "-"), \(fromFLAC.genre ?? "-")")
+        check(fromFLAC.title == "Low Tide" && fromFLAC.artist == "Mara Quill" && fromFLAC.album == "Harbour Lights" && fromFLAC.track == "3/12" && fromFLAC.disc == "1"
+            && fromFLAC.year == "2019" && fromFLAC.genre == "Sea Shanty" && fromFLAC.albumArtist == "The Check Players" && fromFLAC.composer == "A. Tester",
+              "a FLAC's details go into its MP3")
+        let asM4A = details(run(convert, [labelled], ["format": "m4a"]).first?.file)
+        check(asM4A.title == "Low Tide" && asM4A.artist == "Mara Quill" && asM4A.track == "3/12" && asM4A.genre == "Sea Shanty" && asM4A.year == "2019", "and into its M4A")
+    } else {
+        check(false, "a FLAC could be made and labelled for the checks")
+    }
+
+    // The other ways an MP3 is made.
+    if let made {
+        let cut = run(TrimAudio(), [made], ["from": "0.5", "to": "1.5"]).first?.file, cutKept = details(cut)
+        check(cut?.pathExtension == "mp3" && cutKept == had && abs(playingTime(cut ?? made) - 1) < 0.06, "an MP3 that is trimmed keeps its details")
+        let again = run(convert, [made], ["format": "mp3", "bitrate": "128"]).first?.file
+        check(details(again) == had && opening(again)?.pieces.count == 12, "and so does one saved again at another bitrate, with no detail written twice")
+        let back = run(convert, [made], ["format": "m4a"]).first?.file, backKept = details(back)
+        check(backKept.title == "Low Tide" && backKept.artist == "Mara Quill" && backKept.cover != nil, "an MP3 made here turned back into an M4A still has its title, artist and cover")
+    }
+    let film = Fixture.folder.appendingPathComponent("mp3-titled.mp4")
+    try? FileManager.default.removeItem(at: film)
+    if let session = AVAssetExportSession(asset: AVURLAsset(url: Fixture.video("mp3-untitled.mp4", seconds: 2)), presetName: AVAssetExportPresetPassthrough) {
+        let name = AVMutableMetadataItem()
+        name.identifier = .commonIdentifierTitle
+        name.value = "Holiday Film" as NSString
+        session.outputURL = film
+        session.outputFileType = .mp4
+        session.metadata = [name]
+        let done = DispatchSemaphore(value: 0)
+        session.exportAsynchronously { done.signal() }
+        done.wait()
+    }
+    let lifted = run(ExtractAudio(), [film], ["format": "mp3"]).first?.file
+    check(details(lifted).title == "Holiday Film", "the sound taken from a video as an MP3 keeps the video's title")
+
+    // Nothing to say.
+    let bare = run(convert, [Fixture.audio("mp3-bare.wav", seconds: 1)], ["format": "mp3"]).first?.file
+    check(opening(bare) == nil && details(bare).isEmpty && (try? Data(contentsOf: bare ?? song))?.first == 0xFF, "a sound with no details gets no note at all, and starts with the sound")
+    check(SongDetails().tag.isEmpty && SongDetails(title: "x").tag.count == 10 + 10 + 2, "the note for one short title is 22 bytes, and for nothing, none")
+}
+
 private func checkMP3() {
     let convert = ConvertAudio()
     let tone = Fixture.audio("mp3-tone.wav", seconds: 3, pitch: 440), before = try? Data(contentsOf: tone)
@@ -324,4 +513,5 @@ private func checkMP3() {
     }, "a dozen at once come out byte for byte as each does alone")
     check(run(convert, [Fixture.text("mp3-not.wav", "not sound")], ["format": "mp3"]).first?.failed == true, "a file that is not sound fails plainly")
     check(before != nil && (try? Data(contentsOf: tone)) == before, "the original is unchanged")
+    checkMP3Details()
 }

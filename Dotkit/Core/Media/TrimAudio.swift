@@ -189,14 +189,16 @@ struct SoundCut {
     }
 
     /// Saves it as an MP3, with LAME. Given no bitrate, it keeps about as many bits for each second as
-    /// the sound had.
+    /// the sound had. The title, artist, cover and so on are kept.
     func saveMP3(to place: URL, kbps: Int? = nil, _ job: Job) throws {
         let plain = Plain(rate: sound.rate, channels: min(sound.channels, 2), bits: 16, fraction: false)
         var each = kbps ?? 192
         if kbps == nil, let had = (try? Wait.on { try await sound.track.load(.estimatedDataRate) }).map({ Double($0) }), had > 0 {
             each = MP3File.rates.min { abs(Double($0 * 1000) - had) < abs(Double($1 * 1000) - had) } ?? 192
         }
-        let file = try MP3File(at: place, rate: plain.rate, channels: plain.channels, kbps: each)
+        let asset = sound.asset
+        let details = (try? Wait.on { await SongDetails.read(asset) }) ?? SongDetails()
+        let file = try MP3File(at: place, rate: plain.rate, channels: plain.channels, kbps: each, opening: details.tag)
         do {
             try pour(plain, job) { samples, some, _ in try file.add(samples, frames: some) }
             try file.finish()
@@ -236,7 +238,7 @@ struct SoundCut {
             extensions: nil, formatDescriptionOut: &described
         )
         guard let described else { throw Problem(SoundCut.cannot) }
-        let details = (try? Wait.on { try await sound.asset.load(.metadata) }) ?? []
+        let details = SongDetails.forM4A(sound.asset)
         let ticks = CMTimeScale(plain.rate.rounded())
 
         // The writer keeps working files of its own until it is let go, so it is let go before this

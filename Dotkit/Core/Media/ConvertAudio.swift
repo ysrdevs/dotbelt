@@ -58,7 +58,7 @@ struct ConvertAudio: EachFileTool {
         default:
             var work = Recode(asset: sound.asset, length: sound.range.end)
             work.audio = .mix([sound.track], form: Recode.Form.aac(rate: sound.rate, channels: sound.channels, bits: bits * 1000))
-            work.details = (try? Wait.on { try await sound.asset.load(.metadata) }) ?? []
+            work.details = SongDetails.forM4A(sound.asset)
             try work.save(to: place, as: .m4a, job)
         }
         return Output(source: input, file: place)
