@@ -1114,6 +1114,8 @@ func checkRecorder() {
     check(three.count == 3 && abs(three[0] - 0.9) < 1e-9 && abs(three[1] - 0.36) < 1e-9 && abs(three[2] - 0.81) < 1e-9 && Recorder.bars(take, 6) == take
         && Recorder.bars([0.3, 0.6], 4) == [0.3, 0.3, 0.6, 0.6] && Recorder.bars([], 3) == [0, 0, 0] && Recorder.bars([0, 0], 3) == [0, 0, 0] && Recorder.bars(take, 0).isEmpty,
           "a take's loudness is spread over as many bars as there is room for: each the usual loudness of its stretch, the tallest as tall as the loudest moment")
+}
+
 // MARK: Ask a Document
 
 import CoreText

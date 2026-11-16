@@ -105,6 +105,7 @@ final class AppState: ObservableObject {
         case "qr-code": return urls.contains { $0.isOne(of: [.image]) }
         case "uninstall-apps": return urls.contains { $0.pathExtension.lowercased() == "app" }
         case "organise-pages", "sign-pdf": return urls.contains { $0.isOne(of: [.pdf]) }
+        case "ask-document": return urls.contains { $0.isOne(of: Asking.kinds) }
         default: return false
         }
     }
@@ -136,6 +137,8 @@ final class AppState: ObservableObject {
                     PagesModel.shared.open(pdf)
                 } else if id == "sign-pdf", let pdf = held.first(where: { $0.isOne(of: [.pdf]) }) {
                     SignModel.shared.open(pdf)
+                } else if id == "ask-document", let file = held.first(where: { $0.isOne(of: Asking.kinds) }) {
+                    AskModel.shared.open(file)
                 }
                 held = []
             }
@@ -489,6 +492,10 @@ final class TextSession: ObservableObject {
         didSet { refresh() }
     }
     @Published private(set) var result = TextResult()
+    /// True once an answer has been awaited for a moment: the page then says it is working.
+    @Published private(set) var working = false
+    /// True from when an answer is asked for until it comes.
+    private(set) var pending = false
     private var ticket = 0
 
     init(tool: TextTool) {
@@ -502,11 +509,19 @@ final class TextSession: ObservableObject {
     func refresh() {
         ticket += 1
         let mine = ticket, tool = self.tool, input = self.input, settings = self.settings
+        pending = true
+        // Most tools answer at once. One that has not answered after a moment is shown to be working.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.ticket == mine, self.pending else { return }
+            self.working = true
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = tool.run(input, settings)
             DispatchQueue.main.async {
                 guard let self, self.ticket == mine else { return }
                 self.result = result
+                self.pending = false
+                self.working = false
             }
         }
     }

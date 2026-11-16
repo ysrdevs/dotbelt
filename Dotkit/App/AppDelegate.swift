@@ -308,6 +308,7 @@ struct Trial {
             for (key, value) in changes { session.settings[key] = value }
             if let text = env["DOTKIT_TEXT"], let slot = tool.slots.first { session.input[slot.key] = text }
             if let text = env["DOTKIT_TEXT2"], tool.slots.count > 1 { session.input[tool.slots[1].key] = text }
+            if env["DOTKIT_RUN"] != nil, tool.button != nil { session.refresh() }
         }
     }
 
@@ -343,6 +344,7 @@ struct Trial {
                     return
                 }
             }
+            if let id = state.open, let tool = Catalog.tool(id) as? TextTool { busy = state.text(tool).pending }
             let waited = Date().timeIntervalSince(began)
             guard (!busy && !Trial.busy && waited > max(1.2, hold)) || waited > 180 else { return }
             timer.invalidate()

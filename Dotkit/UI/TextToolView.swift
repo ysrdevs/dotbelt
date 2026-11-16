@@ -12,10 +12,17 @@ struct TextToolView: View {
     var body: some View {
         let result = session.result
         VStack(spacing: 14) {
-            DotDisplay(
-                text: result.status.isEmpty ? (tool.slots.isEmpty ? tool.info.name : "Type or paste") : result.status,
-                color: result.failed ? Look.bad : color
-            )
+            if session.working {
+                // A light runs along under the word for as long as the tool takes.
+                TimelineView(.periodic(from: .now, by: 1.0 / 30)) { moment in
+                    DotDisplay(text: "Working", color: color, progress: moment.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6)
+                }
+            } else {
+                DotDisplay(
+                    text: result.status.isEmpty ? (tool.slots.isEmpty ? tool.info.name : "Type or paste") : result.status,
+                    color: result.failed ? Look.bad : color
+                )
+            }
             HStack(alignment: .top, spacing: 14) {
                 if !tool.slots.isEmpty {
                     VStack(spacing: 14) {
