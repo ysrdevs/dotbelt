@@ -6,6 +6,15 @@ func checkScreens() {
     section("Tools with their own screens")
     for group in ToolGroup.allCases { checkShelf(ScreensShelf.tools.filter { $0.info.group == group }, group) }
 
+    // Record Screen: only its words can be checked here. Recording itself needs a person to allow it.
+    do {
+        let zone = TimeZone(identifier: "America/Winnipeg")!
+        let moment = Date(timeIntervalSince1970: 1_794_800_412)
+        check(Recording.name(at: moment, in: zone) == "Recording 2026-11-15 22.40.12", "a recording is named after the moment it began")
+        check([0, 7, 59.9, 60, 760, 3723].map(Recording.clock) == ["0:00", "0:07", "0:59", "1:00", "12:40", "1:02:03"] && Recording.clock(-5) == "0:00",
+              "lengths read as a clock does: 0:07, 12:40, 1:02:03")
+    }
+
     // QR Code
     do {
         let link = "https://example.com/a?b=c&d=é"

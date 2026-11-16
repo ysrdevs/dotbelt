@@ -48,22 +48,6 @@ final class RecordModel: NSObject, ObservableObject {
         return false
     }
 
-    /// The name a recording begun at `date` is given: "Recording 2026-11-15 21.40.12".
-    static func name(at date: Date, in zone: TimeZone = .current) -> String {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = zone
-        format.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return "Recording " + format.string(from: date)
-    }
-
-    /// A length of time as a clock shows it: "0:07", "12:40", "1:02:03".
-    static func clock(_ seconds: Double) -> String {
-        let whole = max(Int(seconds), 0), hours = whole / 3600, minutes = whole % 3600 / 60, rest = whole % 60
-        let tail = (rest < 10 ? "0" : "") + String(rest)
-        return hours > 0 ? "\(hours):" + (minutes < 10 ? "0" : "") + "\(minutes):" + tail : "\(minutes):" + tail
-    }
-
     /// Opens macOS's picker of screens, windows and apps. Nothing is recorded until one is chosen there.
     func choose() {
         guard RecordModel.possible, phase != .choosing, !isRecording, phase != .saving else { return }
@@ -131,10 +115,10 @@ final class RecordModel: NSObject, ObservableObject {
         let folder = Destination.folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let now = Date()
-        var file = folder.appendingPathComponent(RecordModel.name(at: now) + ".mp4")
+        var file = folder.appendingPathComponent(Recording.name(at: now) + ".mp4")
         var count = 2
         while FileManager.default.fileExists(atPath: file.path) {
-            file = folder.appendingPathComponent(RecordModel.name(at: now) + " \(count).mp4")
+            file = folder.appendingPathComponent(Recording.name(at: now) + " \(count).mp4")
             count += 1
         }
 
@@ -281,7 +265,7 @@ struct RecordScreen: View {
         VStack(spacing: 14) {
             if case .recording(let began) = model.phase {
                 TimelineView(.periodic(from: began, by: 1)) { moment in
-                    DotDisplay(text: "Recording · " + RecordModel.clock(moment.date.timeIntervalSince(began)), color: Look.bad)
+                    DotDisplay(text: "Recording · " + Recording.clock(moment.date.timeIntervalSince(began)), color: Look.bad)
                 }
             } else {
                 DotDisplay(text: headline, color: failed ? Look.bad : color)
@@ -337,7 +321,7 @@ struct RecordScreen: View {
         case .choosing: return "Choose what to record"
         case .recording: return "Recording"
         case .saving: return "Saving"
-        case .saved(_, let bytes, let length): return "Saved · \(RecordModel.clock(length)) · \(Bytes.text(bytes))"
+        case .saved(_, let bytes, let length): return "Saved · \(Recording.clock(length)) · \(Bytes.text(bytes))"
         case .failed: return "That did not work"
         }
     }
@@ -380,11 +364,11 @@ struct RecordScreen: View {
                 let seconds = moment.date.timeIntervalSince(began)
                 HStack(spacing: 26) {
                     RecordLight(lit: Int(seconds) % 2 == 0)
-                    DotLine(text: RecordModel.clock(seconds), color: Look.bad, pitch: 9, glow: 0.8)
+                    DotLine(text: Recording.clock(seconds), color: Look.bad, pitch: 9, glow: 0.8)
                 }
             }
         } else if case .saved(_, _, let length) = model.phase {
-            DotLine(text: RecordModel.clock(length), color: color, pitch: 9, glow: 0.8)
+            DotLine(text: Recording.clock(length), color: color, pitch: 9, glow: 0.8)
         } else {
             DotLine(text: "0:00", color: color, pitch: 9, glow: 0.3)
                 .opacity(0.5)
