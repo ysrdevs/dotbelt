@@ -39,9 +39,10 @@ enum Program {
     }
 
     /// Runs the program at `path` inside `folder`. `tick` is called a few times a second with the
-    /// number of lines it has printed so far, for showing how far along it is.
+    /// number of lines it has printed so far, for showing how far along it is. With `into`, what the
+    /// program prints goes straight to that file instead, however much there is of it.
     static func run(
-        _ path: String, _ arguments: [String], in folder: URL? = nil, job: Job, tick: (Int) -> Void = { _ in }
+        _ path: String, _ arguments: [String], in folder: URL? = nil, into file: URL? = nil, job: Job, tick: (Int) -> Void = { _ in }
     ) throws -> Ended {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -50,7 +51,15 @@ enum Program {
         let output = Pipe(), errors = Pipe()
         // Nothing to read from, so that a program which wants to ask a question gets no answer and gives up.
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
+        var written: FileHandle?
+        if let file {
+            guard FileManager.default.createFile(atPath: file.path, contents: nil), let handle = try? FileHandle(forWritingTo: file) else {
+                throw Problem("\(file.lastPathComponent) could not be made.")
+            }
+            written = handle
+        }
+        defer { try? written?.close() }
+        process.standardOutput = written ?? output
         process.standardError = errors
         do {
             try process.run()
@@ -60,7 +69,7 @@ enum Program {
 
         // Both pipes are emptied as they fill. A program blocks when a pipe it writes to is full.
         let printed = Said(), complained = Said(), reading = DispatchGroup()
-        for (pipe, said) in [(output, printed), (errors, complained)] {
+        for (pipe, said) in (written == nil ? [(output, printed)] : []) + [(errors, complained)] {
             reading.enter()
             DispatchQueue.global().async {
                 while true {

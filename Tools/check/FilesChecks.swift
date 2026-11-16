@@ -1,6 +1,7 @@
 import CoreServices
 import Foundation
 import UniformTypeIdentifiers
+import zlib
 
 func checkFiles() {
     section("Files")
@@ -114,7 +115,8 @@ private func checkUnzip() {
         ("lz", "n.tar.lz", ["--lzip"]), ("Z", "o.tar.Z", ["-Z"]), ("7z", "p.7z", ["--format", "7zip"]), ("cpio", "q.cpio", ["--format", "cpio"]),
         ("cpgz", "r.cpgz", ["--format", "cpio", "-z"]), ("xar", "s.xar", ["--format", "xar"]), ("iso", "t.iso", ["--format", "iso9660"]),
     ]
-    check(Set(recipes.map(\.ending)) == Set(Unzip.endings), "there is an archive to try for every ending Unzip takes")
+    // RAR is the one kind bsdtar cannot write. Those archives are built by hand further down.
+    check(Set(recipes.map(\.ending) + ["rar"]) == Set(Unzip.endings), "there is an archive to try for every ending Unzip takes")
     var opens: [String] = []
     for recipe in recipes {
         let archive = home.appendingPathComponent(recipe.name)
@@ -133,7 +135,7 @@ private func checkUnzip() {
         check(good, "\(recipe.name) is taken and opens into a folder named \(stem), with every file as it was")
     }
     print("     opened: \(opens.joined(separator: " "))")
-    check(!["x.rar", "x.dmg", "x.txt", "x.pkg", "x.cab"].contains { URL(fileURLWithPath: $0).isOne(of: tool.accepts) }, "kinds not shown to open are not taken: rar, dmg, pkg, cab")
+    check(!["x.dmg", "x.txt", "x.pkg", "x.cab"].contains { URL(fileURLWithPath: $0).isOne(of: tool.accepts) }, "kinds not shown to open are not taken: dmg, pkg, cab")
 
     let zipped = home.appendingPathComponent("a.zip"), before = try? Data(contentsOf: zipped)
     let pair = run(tool, [zipped, zipped])
@@ -196,6 +198,7 @@ private func checkUnzip() {
     check(shut?.failed == true && shut?.note.contains("password") == true, "a zip locked with a password is refused, saying so")
     check(emptyOutput(of: tool, last: 4), "none of these leaves a folder behind")
     check(before != nil && (try? Data(contentsOf: zipped)) == before, "the archive itself is unchanged")
+    checkUnzipMore()
 
     // A downloaded archive carries a mark that makes macOS check apps before they first run.
     let marked = home.appendingPathComponent("marked.zip")
@@ -285,6 +288,119 @@ private func checkChecksum() {
     check(missing.count == 2 && missing[0].failed && missing[0].note == "This file could not be opened." && !missing[1].failed, "a file that has gone fails by itself in plain words")
     check(run(tool, [Fixture.folder.appendingPathComponent("checksum")]).first?.note.contains("folder") == true, "a folder is refused, saying why")
     check(before != nil && (try? Data(contentsOf: abc)) == before, "the original is unchanged")
+}
+
+// MARK: RAR, and files squeezed by themselves
+
+/// Builds RAR archives by hand, with the files stored as they are. Nothing that comes with a Mac can
+/// make one, so a RAR whose files are packed small cannot be tried here.
+private enum Rar {
+    private static func sum(_ data: Data) -> UInt32 {
+        data.withUnsafeBytes { UInt32(crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count))) }
+    }
+
+    private static func little<T: FixedWidthInteger>(_ value: T) -> Data {
+        withUnsafeBytes(of: value.littleEndian) { Data($0) }
+    }
+
+    /// A number in the stretchy form RAR 5 uses: seven bits to a byte, the top bit saying more follow.
+    private static func stretchy(_ number: Int) -> Data {
+        var left = number, bytes = Data()
+        repeat {
+            let low = UInt8(left & 0x7F)
+            left >>= 7
+            bytes.append(left > 0 ? low | 0x80 : low)
+        } while left > 0
+        return bytes
+    }
+
+    /// The newer kind, as made by RAR 5 and later.
+    static func five(_ files: [(name: String, data: Data)]) -> Data {
+        func block(_ body: Data) -> Data {
+            let sized = stretchy(body.count) + body
+            return little(sum(sized)) + sized
+        }
+        var archive = Data([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00]) + block(stretchy(1) + stretchy(0) + stretchy(0))
+        for file in files {
+            let name = Data(file.name.utf8)
+            var body = stretchy(2) + stretchy(0x0002) + stretchy(file.data.count)
+            body += stretchy(0x0004) + stretchy(file.data.count) + stretchy(0o644) + little(sum(file.data))
+            body += stretchy(0) + stretchy(1) + stretchy(name.count) + name
+            archive += block(body) + file.data
+        }
+        return archive + block(stretchy(5) + stretchy(0) + stretchy(0))
+    }
+
+    /// The older kind, as made up to RAR 4.
+    static func four(_ files: [(name: String, data: Data)]) -> Data {
+        func block(_ kind: UInt8, _ flags: UInt16, _ rest: Data) -> Data {
+            let tail = Data([kind]) + little(flags) + little(UInt16(7 + rest.count)) + rest
+            return little(UInt16(truncatingIfNeeded: sum(tail))) + tail
+        }
+        var archive = Data([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00]) + block(0x73, 0, Data(count: 6))
+        for file in files {
+            let name = Data(file.name.utf8), size = UInt32(file.data.count)
+            var rest = little(size) + little(size) + Data([3]) + little(sum(file.data)) + little(UInt32(0x5A6F_8000))
+            rest += Data([20, 0x30]) + little(UInt16(name.count)) + little(UInt32(0o100644)) + name
+            archive += block(0x74, 0x8000, rest) + file.data
+        }
+        return archive + block(0x7B, 0x4000, Data())
+    }
+}
+
+private func checkUnzipMore() {
+    let tool = Unzip(), files = FileManager.default
+    let home = Fixture.folder.appendingPathComponent("unzip", isDirectory: true)
+    let inside = home.appendingPathComponent("inside"), expected = tree(inside)
+    func bytes(_ name: String) -> Data { (try? Data(contentsOf: inside.appendingPathComponent(name))) ?? Data() }
+
+    // RAR, both kinds, built by hand.
+    let plain: [(name: String, data: Data)] = [("hello.txt", bytes("hello.txt")), ("sub/world.txt", bytes("sub/world.txt"))]
+    let five = home.appendingPathComponent("five.rar"), four = home.appendingPathComponent("four.rar")
+    try? Rar.five(plain + [("naïve 日本.txt", bytes("naïve 日本.txt"))]).write(to: five)
+    try? Rar.four(plain).write(to: four)
+    let newer = run(tool, [five]).first
+    check(five.isOne(of: tool.accepts) && newer?.failed == false && newer?.file?.lastPathComponent == "five" && newer?.note == "4 items"
+        && newer?.file.map { tree($0) == expected } == true, "a RAR of the newer kind opens, with every file as it was")
+    let older = run(tool, [four]).first, olderTree = older?.file.map { tree($0) } ?? [:]
+    check(older?.failed == false && olderTree["hello.txt"] == expected["hello.txt"] && olderTree["sub/world.txt"] == expected["sub/world.txt"]
+        && olderTree.count == 3, "a RAR of the older kind opens, with every file as it was")
+    let stub = home.appendingPathComponent("stub.rar")
+    try? (try? Data(contentsOf: five))?.prefix(40).write(to: stub)
+    let cut = run(tool, [stub]).first
+    print("     a RAR cut short: \(cut?.note ?? "")")
+    check(cut?.failed == true && emptyOutput(of: tool), "a RAR cut short is refused, and leaves nothing behind")
+    print("     not tried: a RAR whose files are packed small, since nothing on a Mac can make one")
+
+    // One file squeezed by itself, each way this Mac can make one.
+    let words = String(repeating: "one file, squeezed by itself, comes out as it went in\n", count: 400)
+    let notes = Fixture.text("unzip/single/notes.txt", words)
+    let makers: [(ending: String, program: String, how: [String])] = [
+        ("gz", "/usr/bin/gzip", ["-c", notes.path]), ("bz2", "/usr/bin/bzip2", ["-c", notes.path]), ("Z", "/usr/bin/compress", ["-c", notes.path]),
+        ("xz", "/usr/bin/compression_tool", ["-encode", "-a", "lzma", "-i", notes.path]),
+    ]
+    for maker in makers {
+        let squeezed = notes.appendingPathExtension(maker.ending)
+        let wrote = (try? Program.run(maker.program, maker.how, into: squeezed, job: quiet).status) == 0 && squeezed.bytes < notes.bytes
+        let made = wrote ? run(tool, [squeezed]).first : nil
+        let same = made?.file.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == words
+        print("     notes.txt.\(maker.ending): \(squeezed.bytes) bytes, comes out as \(made?.file?.lastPathComponent ?? "nothing"), \(made?.note ?? "no result")")
+        check(wrote && squeezed.isOne(of: tool.accepts) && made?.failed == false && made?.file?.lastPathComponent == "notes.txt" && same && made?.note == Bytes.text(Int64(words.utf8.count)),
+              "notes.txt.\(maker.ending), one file squeezed by itself, comes out as notes.txt with its words as they were")
+    }
+    let gz = notes.appendingPathExtension("gz"), bare = home.appendingPathComponent("single/data.gz")
+    try? files.copyItem(at: gz, to: bare)
+    check(run(tool, [bare]).first?.file?.lastPathComponent == "data", "data.gz comes out as data")
+    let twice = run(tool, [gz, gz])
+    check(Set(twice.compactMap { $0.file?.lastPathComponent }) == ["notes.txt", "notes 2.txt"], "the same one twice comes out under two names")
+    let short = home.appendingPathComponent("single/short.txt.gz")
+    try? (try? Data(contentsOf: gz))?.prefix(30).write(to: short)
+    let stopped = run(tool, [short]).first
+    let nonsense = run(tool, [Fixture.text("unzip/single/nonsense.txt.gz", "only words, squeezed by nobody\n")]).first
+    print("     cut short: \(stopped?.note ?? "")   not squeezed at all: \(nonsense?.note ?? "")")
+    check(stopped?.failed == true && nonsense?.failed == true && nonsense?.note.contains("damaged") == true, "one cut short, and one that is only words, are refused in plain words")
+    check(emptyOutput(of: tool, last: 2), "and neither leaves anything behind")
+    check((try? String(contentsOf: notes, encoding: .utf8)) == words && (try? Data(contentsOf: five)) == Rar.five(plain + [("naïve 日本.txt", bytes("naïve 日本.txt"))]), "the originals are unchanged")
 }
 
 // MARK: Reading results back

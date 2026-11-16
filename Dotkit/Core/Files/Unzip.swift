@@ -4,8 +4,9 @@ import UniformTypeIdentifiers
 /// Opens archives, each into a new folder of its own. Nothing is ever written outside that folder.
 struct Unzip: EachFileTool {
     let info = ToolInfo(
-        id: "unzip", name: "Unzip", summary: "Open zip, tar, 7z and other archives.",
-        group: .files, symbol: "arrow.up.bin", words: ["extract", "unpack", "expand", "decompress", "untar", "archive", "tgz", "gz", "iso"]
+        id: "unzip", name: "Unzip", summary: "Open zip, rar, 7z, tar and other archives.",
+        group: .files, symbol: "arrow.up.bin",
+        words: ["extract", "unpack", "expand", "decompress", "untar", "unrar", "archive", "tgz", "gz", "gunzip", "iso"]
     )
     let accepts: [UTType] = Unzip.endings.compactMap { UTType(filenameExtension: $0) }
     let verb = "Unzip"
@@ -17,8 +18,12 @@ struct Unzip: EachFileTool {
     /// gzip, bzip2, xz and the like goes by its last ending, as in "notes.tar.gz".
     static let endings = [
         "zip", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "lz4", "lzma", "lz", "Z", "7z", "cpio", "cpgz",
-        "xar", "iso",
+        "xar", "iso", "rar",
     ]
+
+    /// Endings that may also be one file squeezed by itself, with no archive inside, such as
+    /// "notes.txt.gz". bsdtar will not open those; gunzip on this Mac reads all four.
+    static let singles: Set<String> = ["gz", "bz2", "xz", "z"]
 
     func make(_ input: URL, _ job: Job) throws -> Output {
         var name = input.deletingPathExtension().lastPathComponent
@@ -35,6 +40,12 @@ struct Unzip: EachFileTool {
                 "/usr/bin/bsdtar", ["-x", "-f", input.path, "-C", folder.path, "--exclude", "__MACOSX", "--passphrase", "no password"],
                 job: job
             )
+            if ended.status != 0, ended.complaint.contains("Unrecognized archive format"), Unzip.singles.contains(input.pathExtension.lowercased()) {
+                _ = Unzip.settle(folder, from: input)
+                try? FileManager.default.removeItem(at: folder)
+                job.release(folder)
+                return try single(input, job)
+            }
             guard ended.status == 0 else { throw Problem(Unzip.reason(ended.complaint)) }
             let count = Unzip.settle(folder, from: input)
             guard count > 0 else { throw Problem("There is nothing inside this archive.") }
@@ -45,6 +56,25 @@ struct Unzip: EachFileTool {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
+    }
+
+    /// Opens one file that was squeezed by itself: "notes.txt.gz" becomes "notes.txt".
+    private func single(_ input: URL, _ job: Job) throws -> Output {
+        let inner = URL(fileURLWithPath: input.deletingPathExtension().lastPathComponent)
+        let place = job.place(inner.deletingPathExtension().lastPathComponent, inner.pathExtension)
+        do {
+            let ended = try Program.run("/usr/bin/gunzip", ["-c", input.path], into: place, job: job)
+            guard ended.status == 0 else { throw Problem("This file is damaged, or is not a kind that can be opened.") }
+        } catch {
+            try? FileManager.default.removeItem(at: place)
+            throw error
+        }
+        if let mark = try? input.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties {
+            var values = URLResourceValues(), made = place
+            values.quarantineProperties = mark
+            try? made.setResourceValues(values)
+        }
+        return Output(source: input, file: place, note: Bytes.text(place.bytes))
     }
 
     /// Why an archive could not be opened, in plain words, going by what bsdtar complained of.

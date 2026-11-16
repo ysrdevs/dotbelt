@@ -15,7 +15,9 @@ scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arg
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
 
-#if ONLY_IMAGES
+#if ONLY_KIT
+checkKit()
+#elseif ONLY_IMAGES
 checkImages()
 #elseif ONLY_PDF
 checkPDF()
@@ -38,6 +40,7 @@ checkLock()
 #elseif ONLY_APPS
 checkApps()
 #else
+checkKit()
 checkImages()
 checkPDF()
 checkMedia()

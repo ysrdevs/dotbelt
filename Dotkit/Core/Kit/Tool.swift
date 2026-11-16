@@ -184,6 +184,14 @@ final class Job {
         }
     }
 
+    /// Gives back a place that was not used after all, so that its name is free again.
+    func release(_ place: URL) {
+        if let whole { return whole.release(place) }
+        lock.lock()
+        taken.remove(place.path)
+        lock.unlock()
+    }
+
     /// A place for the new version of `input`: the same name, with `ext` if given and `adding` on the end.
     func place(like input: URL, _ ext: String? = nil, adding: String = "") -> URL {
         place(input.deletingPathExtension().lastPathComponent + adding, ext ?? input.pathExtension)
