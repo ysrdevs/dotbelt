@@ -8,9 +8,13 @@ enum PDFShelf {
         CompressPDF(),
         SplitPDF(),
         ImagesToPDF(),
+        DocumentsToPDF(),
         PDFToImages(),
         ExtractPages(),
         RotatePDF(),
+        MakeSearchable(),
+        NumberPages(),
+        WatermarkPDF(),
         ProtectPDF(),
         UnlockPDF(),
     ]
