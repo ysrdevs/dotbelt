@@ -197,6 +197,7 @@ struct Root: View {
 ///   DOTKIT_TEXT=<text>         type into the tool's first box (DOTKIT_TEXT2 for the second)
 ///   DOTKIT_RUN=1               press the tool's button
 ///   DOTKIT_OUTPUT=<folder>     where new files go, instead of the folder in Downloads
+///   DOTKIT_HOLD=<seconds>      keep the window up that long before the picture, to measure the app at rest
 ///   DOTKIT_DEMO=1              show made-up apps and login items instead of this Mac's own
 ///   DOTKIT_PICK=<name>         choose an app in Uninstall Apps, or open an item in Login Items
 struct Trial {
@@ -247,13 +248,15 @@ struct Trial {
     func finish(_ state: AppState, _ window: NSWindow) {
         guard let path = env["DOTKIT_SHOT"] else { return }
         let began = Date()
+        // DOTKIT_HOLD keeps the window up that many seconds first, for measuring the app at rest.
+        let hold = Double(env["DOTKIT_HOLD"] ?? "") ?? 0
         Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
             var busy = false
             if let id = state.open, let tool = Catalog.tool(id) as? FileTool, env["DOTKIT_RUN"] != nil {
                 busy = state.files(tool).phase != .finished && state.files(tool).problem == nil
             }
             let waited = Date().timeIntervalSince(began)
-            guard (!busy && !Trial.busy && waited > 1.2) || waited > 180 else { return }
+            guard (!busy && !Trial.busy && waited > max(1.2, hold)) || waited > 180 else { return }
             timer.invalidate()
             // One more moment for the last change to be drawn.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {

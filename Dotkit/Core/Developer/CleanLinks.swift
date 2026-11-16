@@ -1,8 +1,10 @@
 import Foundation
 
 /// Finds the links in a text and takes the tracking out of them: the parts added to follow who clicked
-/// what, and the redirects that Google, Facebook and YouTube wrap around a link. The rest of each link
-/// and all the text around it stay exactly as typed.
+/// what, and the redirects that Google, Facebook and YouTube wrap around a link. A link to a post, a
+/// video or a product on the big sites is cut back to the post itself, since everything else hung on
+/// it is tracking, whatever it is called. The rest of each link and all the text around it stay
+/// exactly as typed.
 struct CleanLinks: TextTool {
     let info = ToolInfo(
         id: "clean-links", name: "Clean Links", summary: "Take the tracking parts out of links.",
@@ -105,18 +107,80 @@ struct CleanLinks: TextTool {
             link = inner
             removed += 1
         }
+        if let shorter = withoutReferral(link) {
+            link = shorter
+            removed += 1
+        }
         let parts = Parts(link)
         guard let query = parts.query else { return (link, removed) }
+        // On a page that is whole without its question mark, only the parts known to matter stay.
+        let needed = needed(on: parts)
         var kept: [Substring] = [], dropped = 0
         for piece in query.split(separator: "&", omittingEmptySubsequences: false) {
             // Links copied out of a web page's source have "&amp;" between their parts.
             let plain = piece.hasPrefix("amp;") ? piece.dropFirst(4) : piece
-            if isTracker(plain.prefix { $0 != "=" }.lowercased(), parts) { dropped += 1 } else { kept.append(piece) }
+            let name = plain.prefix { $0 != "=" }.lowercased()
+            if isTracker(name, parts) || needed.map({ !$0.contains(name) }) == true {
+                if !plain.isEmpty { dropped += 1 }
+            } else {
+                kept.append(piece)
+            }
         }
         guard dropped > 0 else { return (link, removed) }
         if let first = kept.first, first.hasPrefix("amp;") { kept[0] = first.dropFirst(4) }
         return (String(parts.front) + (kept.isEmpty ? "" : "?" + kept.joined(separator: "&")) + String(parts.fragment), removed + dropped)
     }
+
+    /// The parts after the question mark that a page needs, when the link is to a kind of page that
+    /// is whole without the rest: a post, a video, a product. Share buttons and adverts hang all sorts
+    /// of names on those, new ones all the time, so there everything goes but what is listed. Nil for
+    /// any other link, where only the known trackers are taken out.
+    static func needed(on parts: Parts) -> Set<String>? {
+        let path = String(parts.path)
+        for page in pages where page.hosts.contains(where: parts.isOn) {
+            if page.path.firstMatch(in: path, range: NSRange(location: 0, length: path.utf16.count)) != nil { return page.keep }
+        }
+        if parts.host.hasPrefix("amazon.") || parts.host.contains(".amazon."),
+           product.firstMatch(in: path, range: NSRange(location: 0, length: path.utf16.count)) != nil {
+            // Which colour or size of the thing is meant.
+            return ["th", "psc"]
+        }
+        return nil
+    }
+
+    /// An Amazon link without the note of where it was clicked that is written into its path, as in
+    /// ".../dp/B0ABCDEFGH/ref=sr_1_3". Nil when there is none.
+    static func withoutReferral(_ link: String) -> String? {
+        let parts = Parts(link)
+        guard parts.host.hasPrefix("amazon.") || parts.host.contains(".amazon."), let note = parts.front.range(of: "/ref=") else { return nil }
+        return String(parts.front[..<note.lowerBound]) + (parts.query.map { "?" + $0 } ?? "") + String(parts.fragment)
+    }
+
+    private static func pattern(_ text: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: text, options: [.caseInsensitive])
+    }
+
+    private static let product = pattern("/(?:dp|gp/product|gp/aw/d)/[A-Z0-9]{10}")
+
+    /// Kinds of page that are whole without anything after the question mark, by site and by the shape
+    /// of the path, and the few parts each still needs.
+    private static let pages: [(hosts: [String], path: NSRegularExpression, keep: Set<String>)] = [
+        (["x.com", "twitter.com"], pattern("^/(?:[^/]+|i|i/web)/status(?:es)?/[0-9]+"), []),
+        (["instagram.com"], pattern("^/(?:[^/]+/)?(?:p|reel|reels|tv)/[^/]+"), ["img_index"]),
+        (["threads.net", "threads.com"], pattern("^/(?:@[^/]+/post|t)/[^/]+"), []),
+        (["vm.tiktok.com", "vt.tiktok.com"], pattern("^/[^/]+"), []),
+        (["tiktok.com"], pattern("^/(?:@[^/]+/(?:video|photo)/[0-9]+|t/[^/]+)"), []),
+        (["youtube.com"], pattern("^/watch/?$"), ["v", "t", "list", "index", "start", "end"]),
+        (["youtube.com"], pattern("^/(?:shorts|live|embed)/[^/]+"), ["t", "start", "end", "list"]),
+        (["youtube.com"], pattern("^/playlist/?$"), ["list"]),
+        (["youtu.be"], pattern("^/[^/]+/?$"), ["t", "list", "start"]),
+        (["open.spotify.com"], pattern("^/(?:intl-[a-z]+/)?(?:track|album|playlist|episode|show|artist)/[^/]+"), ["t"]),
+        (["reddit.com"], pattern("^/(?:r/[^/]+/)?(?:comments|s)/[^/]+"), ["context"]),
+        (["linkedin.com"], pattern("^/(?:posts|pulse|feed/update)/[^/]+"), []),
+        (["facebook.com"], pattern("^/(?:reel|share)/[^/]+|^/[^/]+/(?:posts|videos)/[^/]+"), []),
+        (["ebay.com", "ebay.co.uk", "ebay.ca", "ebay.de", "ebay.fr", "ebay.com.au"], pattern("^/itm/"), ["var"]),
+        (["bsky.app"], pattern("^/profile/[^/]+/post/[^/]+"), []),
+    ]
 
     /// The link inside a redirect of Google's, Facebook's or YouTube's, when `link` is one.
     static func unwrapped(_ link: String) -> String? {
