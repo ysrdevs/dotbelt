@@ -832,6 +832,8 @@ func checkMedia() {
     }
 
     check(originals.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 && $0.1 != nil }, "every video the tools were given is still there, unchanged")
+
+    checkMoreMedia()
 }
 
 /// Every sample of a sound file as 16-bit numbers, for telling whether two files hold the same sound.
@@ -844,4 +846,1163 @@ private func samples(_ url: URL) -> [Int16] {
         all += UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength) * Int(file.processingFormat.channelCount))
     }
     return all
+}
+
+// MARK: Trimming, cropping, turning, stills, GIFs back to video, and speech
+
+import UniformTypeIdentifiers
+
+/// Videos whose every frame says which it is, for telling exactly where a cut fell: twelve blocks
+/// across the middle spell the frame's number in white and black. A white square sits in the top left
+/// corner. The sound steps up a note each second: 400 Hz, then 600, then 800.
+private enum Reel {
+    /// Draws the picture that says `number`.
+    static func draw(_ number: Int, on context: CGContext, width: Int, height: Int) {
+        let w = CGFloat(width), h = CGFloat(height)
+        context.setFillColor(CGColor(srgbRed: 0.1, green: 0.3, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for bit in 0..<12 {
+            let on = (number >> (11 - bit)) & 1 == 1
+            context.setFillColor(CGColor(srgbRed: on ? 1 : 0, green: on ? 1 : 0, blue: on ? 1 : 0, alpha: 1))
+            context.fill(CGRect(x: CGFloat(bit) * w / 12, y: h / 4, width: w / 12, height: h / 2))
+        }
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: h * 3 / 4, width: h / 4, height: h / 4))
+    }
+
+    @discardableResult
+    static func make(
+        _ name: String, seconds: Double = 3, width: Int = 320, height: Int = 180, fps: Int = 30, key: Int = 30,
+        reorder: Bool = false, turn: CGAffineTransform = .identity, sound: Bool = true
+    ) -> URL {
+        let url = Fixture.folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: url)
+        let writer = try! AVAssetWriter(outputURL: url, fileType: url.pathExtension == "mov" ? .mov : .mp4)
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: width * height * 8, AVVideoMaxKeyFrameIntervalKey: key, AVVideoAllowFrameReorderingKey: reorder,
+            ] as [String: Any],
+        ])
+        video.transform = turn
+        let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+        writer.add(video)
+        var audio: AVAssetWriterInput?
+        if sound {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96000,
+            ])
+            writer.add(input)
+            audio = input
+        }
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+
+        let count = Int((seconds * Double(fps)).rounded()), samples = Int(seconds * 44100)
+        var drawn = 0, sounded = 0
+        var layout = AudioStreamBasicDescription(
+            mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &layout, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+            extensions: nil, formatDescriptionOut: &format
+        )
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        var phase = 0.0
+        while drawn < count || (audio != nil && sounded < samples) {
+            var took = false
+            if let audio, sounded < samples, audio.isReadyForMoreMediaData {
+                let piece = min(4410, samples - sounded)
+                var mixed = [Float](repeating: 0, count: piece)
+                for index in 0..<piece {
+                    phase += 2 * .pi * (400 + 200 * Double((sounded + index) / 44100)) / 44100
+                    mixed[index] = Float(sin(phase) * 0.4)
+                }
+                var block: CMBlockBuffer?
+                CMBlockBufferCreateWithMemoryBlock(
+                    allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: piece * 4, blockAllocator: kCFAllocatorDefault,
+                    customBlockSource: nil, offsetToData: 0, dataLength: piece * 4, flags: kCMBlockBufferAssureMemoryNowFlag,
+                    blockBufferOut: &block
+                )
+                CMBlockBufferReplaceDataBytes(with: mixed, blockBuffer: block!, offsetIntoDestination: 0, dataLength: piece * 4)
+                var buffer: CMSampleBuffer?
+                CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                    allocator: kCFAllocatorDefault, dataBuffer: block!, formatDescription: format!, sampleCount: piece,
+                    presentationTimeStamp: CMTime(value: CMTimeValue(sounded), timescale: 44100), packetDescriptions: nil,
+                    sampleBufferOut: &buffer
+                )
+                audio.append(buffer!)
+                sounded += piece
+                if sounded == samples { audio.markAsFinished() }
+                took = true
+            }
+            if drawn < count, video.isReadyForMoreMediaData, let pool = frames.pixelBufferPool {
+                var made: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
+                let buffer = made!
+                CVPixelBufferLockBaseAddress(buffer, [])
+                let context = CGContext(
+                    data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
+                    bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+                )!
+                draw(drawn, on: context, width: width, height: height)
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(drawn), timescale: CMTimeScale(fps)))
+                drawn += 1
+                if drawn == count { video.markAsFinished() }
+                took = true
+            }
+            if !took { usleep(1000) }
+        }
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(count), timescale: CMTimeScale(fps)))
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        return url
+    }
+
+    /// The number a picture spells, or nil when it cannot be read.
+    static func number(_ image: CGImage?) -> Int? {
+        let look = dots(image, side: 48)
+        guard look.count == 48 * 48 * 4 else { return nil }
+        var number = 0
+        for bit in 0..<12 {
+            let level = (bright(look, x: bit * 4 + 1, y: 24, side: 48) + bright(look, x: bit * 4 + 2, y: 24, side: 48)) / 2
+            guard level < 70 || level > 185 else { return nil }
+            number = number << 1 | (level > 185 ? 1 : 0)
+        }
+        return number
+    }
+
+    /// The number a picture file spells.
+    static func number(in file: URL) -> Int? {
+        number(try? Picture.load(file))
+    }
+
+    /// Every frame of a video in the order it is shown: the number it spells and when it is shown.
+    static func frames(_ url: URL) -> [(number: Int, time: Double)] {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? Wait.on({ try await asset.loadTracks(withMediaType: .video).first }), let reader = try? AVAssetReader(asset: asset) else {
+            return []
+        }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(output)
+        reader.startReading()
+        var found: [(number: Int, time: Double)] = []
+        while let piece = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(piece) else { continue }
+            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            let image = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
+                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+            )?.makeImage()
+            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+            found.append((number(image) ?? -1, CMSampleBufferGetPresentationTimeStamp(piece).seconds))
+        }
+        return found.sorted { $0.time < $1.time }
+    }
+
+    /// The numbers its frames spell, in the order they are shown.
+    static func numbers(_ url: URL?) -> [Int] {
+        url.map { frames($0).map(\.number) } ?? []
+    }
+
+    /// The numbers from `first` up to but not including `end`.
+    static func span(_ first: Int, _ end: Int) -> [Int] { Array(first..<end) }
+}
+
+/// Animated GIFs for turning back into video.
+private enum Loop {
+    /// A GIF whose frames are numbered as a reel's are, each shown for its own time. `clear` leaves the
+    /// top right corner of every frame see-through.
+    @discardableResult
+    static func make(_ name: String, delays: [Double], width: Int = 101, height: Int = 75, clear: Bool = false) -> URL {
+        let url = Fixture.folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: url)
+        let file = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, delays.count, nil)!
+        CGImageDestinationSetProperties(file, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        for (index, delay) in delays.enumerated() {
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            Reel.draw(index, on: context, width: width, height: height)
+            if clear { context.clear(CGRect(x: width - height / 4, y: height * 3 / 4, width: height / 4, height: height / 4)) }
+            CGImageDestinationAddImage(file, context.makeImage()!, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
+        }
+        CGImageDestinationFinalize(file)
+        return url
+    }
+
+    /// A GIF put together byte by byte, the way GIFs from elsewhere are often stored: a red frame 160
+    /// by 120, then a frame that is only a blue patch, 40 by 40, to lay over the red one.
+    static func patched(_ name: String) -> URL {
+        func short(_ value: Int) -> [UInt8] { [UInt8(value & 0xFF), UInt8(value >> 8)] }
+        // Dots are written as codes of three bits. The table of codes is cleared after every second
+        // dot, so that the codes never grow.
+        func packed(_ dots: [UInt8]) -> [UInt8] {
+            var codes: [UInt8] = []
+            for (index, dot) in dots.enumerated() {
+                if index % 2 == 0 { codes.append(4) }
+                codes.append(dot)
+            }
+            codes.append(5)
+            var bytes: [UInt8] = [], held: UInt32 = 0, bits: UInt32 = 0
+            for code in codes {
+                held |= UInt32(code) << bits
+                bits += 3
+                while bits >= 8 {
+                    bytes.append(UInt8(held & 0xFF))
+                    held >>= 8
+                    bits -= 8
+                }
+            }
+            if bits > 0 { bytes.append(UInt8(held & 0xFF)) }
+            var blocks: [UInt8] = [2], at = 0
+            while at < bytes.count {
+                let count = min(255, bytes.count - at)
+                blocks.append(UInt8(count))
+                blocks += bytes[at..<at + count]
+                at += count
+            }
+            return blocks + [0]
+        }
+        var bytes = Array("GIF89a".utf8) + short(160) + short(120) + [0x91, 0, 0]
+        bytes += [255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0]
+        bytes += [0x21, 0xF9, 0x04, 0x04, 20, 0, 0, 0, 0x2C] + short(0) + short(0) + short(160) + short(120) + [0]
+        bytes += packed([UInt8](repeating: 0, count: 160 * 120))
+        bytes += [0x21, 0xF9, 0x04, 0x04, 30, 0, 0, 0, 0x2C] + short(80) + short(40) + short(40) + short(40) + [0]
+        bytes += packed([UInt8](repeating: 1, count: 40 * 40))
+        bytes.append(0x3B)
+        let url = Fixture.folder.appendingPathComponent(name)
+        try? Data(bytes).write(to: url)
+        return url
+    }
+}
+
+/// Every stored frame of a video as it lies in the file, not decoded: when it is shown, how many bytes
+/// it takes, and whether it is a key frame.
+private func stored(_ url: URL) -> [(time: Double, bytes: Int, key: Bool)] {
+    let asset = AVURLAsset(url: url)
+    guard let track = try? Wait.on({ try await asset.loadTracks(withMediaType: .video).first }), let reader = try? AVAssetReader(asset: asset) else {
+        return []
+    }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(output)
+    reader.startReading()
+    var found: [(time: Double, bytes: Int, key: Bool)] = []
+    while let piece = output.copyNextSampleBuffer() {
+        guard CMSampleBufferGetNumSamples(piece) > 0 else { continue }
+        let notes = (CMSampleBufferGetSampleAttachmentsArray(piece, createIfNecessary: false) as? [[CFString: Any]])?.first
+        found.append((
+            CMSampleBufferGetPresentationTimeStamp(piece).seconds, CMSampleBufferGetTotalSampleSize(piece),
+            notes?[kCMSampleAttachmentKey_NotSync] as? Bool != true
+        ))
+    }
+    return found
+}
+
+/// What a video shows at a moment, as a picture: the way a player shows it, or, with `upright` off,
+/// as its frames are stored.
+private func frame(_ url: URL?, at seconds: Double, upright: Bool = true) -> CGImage? {
+    guard let url else { return nil }
+    let frames = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    frames.appliesPreferredTrackTransform = upright
+    frames.requestedTimeToleranceBefore = .zero
+    frames.requestedTimeToleranceAfter = .zero
+    return try? Wait.on { try await frames.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image }
+}
+
+/// A part of a picture, counted from its top left corner.
+private func part(_ image: CGImage?, _ x: Int, _ y: Int, _ width: Int, _ height: Int) -> CGImage? {
+    image?.cropping(to: CGRect(x: x, y: y, width: width, height: height))
+}
+
+/// A look as it would be after a turn ("right", "left", "half") or a flip ("sideways", "upside").
+private func turnedLook(_ look: [UInt8], _ how: String, side: Int = 24) -> [UInt8] {
+    guard look.count == side * side * 4 else { return [] }
+    var turned = look
+    for row in 0..<side {
+        for column in 0..<side {
+            let from: (row: Int, column: Int)
+            switch how {
+            case "right": from = (side - 1 - column, row)
+            case "left": from = (column, side - 1 - row)
+            case "half": from = (side - 1 - row, side - 1 - column)
+            case "sideways": from = (row, side - 1 - column)
+            default: from = (side - 1 - row, column)
+            }
+            for part in 0..<4 { turned[(row * side + column) * 4 + part] = look[(from.row * side + from.column) * 4 + part] }
+        }
+    }
+    return turned
+}
+
+/// Which corners of a look are white. The made-up videos have a white square in one corner.
+private func whiteCorner(_ look: [UInt8]) -> String {
+    let corners = [("top left", 1, 1), ("top right", 22, 1), ("bottom left", 1, 22), ("bottom right", 22, 22)]
+    return corners.filter { bright(look, x: $0.1, y: $0.2) > 200 }.map(\.0).joined(separator: " and ")
+}
+
+/// The red, green and blue of one dot of a look.
+private func colour(_ look: [UInt8], x: Int, y: Int, side: Int = 24) -> (red: Int, green: Int, blue: Int) {
+    guard look.count == side * side * 4 else { return (-1, -1, -1) }
+    let at = (y * side + x) * 4
+    return (Int(look[at]), Int(look[at + 1]), Int(look[at + 2]))
+}
+
+/// The names of everything inside a folder, in order.
+private func names(in folder: URL?) -> [String] {
+    guard let folder else { return [] }
+    return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+}
+
+/// How much memory this program holds, in megabytes.
+private func footprint() -> Double {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+    }
+    return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+}
+
+/// A sound file whose note steps up each second: 400 Hz, then 600, 800 and 1,000. Its kind goes by
+/// its name; `lossless` makes an M4A that loses nothing.
+@discardableResult
+private func steps(_ name: String, seconds: Double = 4, lossless: Bool = false) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    let ext = url.pathExtension.lowercased()
+    var settings: [String: Any] = [AVSampleRateKey: 44100, AVNumberOfChannelsKey: 2]
+    if ext == "m4a" {
+        settings[AVFormatIDKey] = lossless ? kAudioFormatAppleLossless : kAudioFormatMPEG4AAC
+        if lossless { settings[AVEncoderBitDepthHintKey] = 16 } else { settings[AVEncoderBitRateKey] = 128_000 }
+    } else {
+        settings[AVFormatIDKey] = kAudioFormatLinearPCM
+        settings[AVLinearPCMBitDepthKey] = 16
+        settings[AVLinearPCMIsFloatKey] = false
+        settings[AVLinearPCMIsBigEndianKey] = ext == "aiff" || ext == "aif"
+    }
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+    let count = AVAudioFrameCount(seconds * 44100)
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+    buffer.frameLength = count
+    var phase = 0.0
+    for index in 0..<Int(count) {
+        phase += 2 * .pi * (400 + 200 * Double(index / 44100)) / 44100
+        let value = Float(sin(phase) * 0.4)
+        buffer.floatChannelData![0][index] = value
+        buffer.floatChannelData![1][index] = value
+    }
+    do {
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        try file.write(from: buffer)
+    } catch {
+        print("     could not make \(name): \(error.localizedDescription)")
+    }
+    return url
+}
+
+/// How loud a sound file is between two moments, going by its first channel: 0.28 for the made-up
+/// tones, 0 for silence.
+private func loud(_ url: URL?, from: Double, to: Double) -> Double {
+    guard let url, let file = try? AVAudioFile(forReading: url),
+          let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65536)
+    else { return -1 }
+    let rate = file.processingFormat.sampleRate
+    var all: [Float] = []
+    while file.framePosition < file.length, (try? file.read(into: buffer)) != nil, buffer.frameLength > 0, let data = buffer.floatChannelData {
+        all += UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))
+    }
+    let first = min(Int(from * rate), all.count), last = min(Int(to * rate), all.count)
+    guard last > first else { return -1 }
+    return sqrt(all[first..<last].reduce(0.0) { $0 + Double($1 * $1) } / Double(last - first))
+}
+
+/// Words spoken by the Mac's own voice into a sound file, with /usr/bin/say. Nil when that cannot be
+/// done here.
+private func spoken(_ name: String, _ words: String) -> URL? {
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    for voice in [["-v", "Samantha"], []] {
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = voice + ["-o", url.path, words]
+        say.standardOutput = FileHandle.nullDevice
+        say.standardError = FileHandle.nullDevice
+        guard (try? say.run()) != nil else { return nil }
+        // It is given a minute, then stopped.
+        let limit = Date().addingTimeInterval(60)
+        while say.isRunning, Date() < limit { usleep(20000) }
+        if say.isRunning {
+            kill(say.processIdentifier, SIGKILL)
+            say.waitUntilExit()
+            return nil
+        }
+        if say.terminationStatus == 0, url.bytes > 1000 { return url }
+    }
+    return nil
+}
+
+/// The lines of a subtitle file: when each goes up and comes down, and its rows of text.
+private func cues(_ srt: String) -> [(number: Int, start: Double, end: Double, rows: [String])] {
+    func seconds(_ stamp: Substring) -> Double {
+        let parts = stamp.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".").split(separator: ":").map { Double($0) ?? -1 }
+        return parts.count == 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : -1
+    }
+    return srt.components(separatedBy: "\n\n").compactMap { entry in
+        let rows = entry.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard rows.count >= 3, let number = Int(rows[0]) else { return nil }
+        let times = rows[1].components(separatedBy: " --> ")
+        guard times.count == 2 else { return nil }
+        return (number, seconds(Substring(times[0])), seconds(Substring(times[1])), Array(rows[2...]))
+    }
+}
+
+/// Text as bare words: lower case, with nothing but letters and digits.
+private func bare(_ text: String) -> String {
+    text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+}
+
+/// The made-up files the checks below share.
+private struct Shots {
+    let reel = Reel.make("reel.mp4")
+    let wide = Clip.make("wide.mp4")
+    let upright = Clip.make("upright.mov", turn: Clip.upright(height: 360))
+    let mute = Clip.make("mute.mp4", sound: .none)
+    let eight = Clip.make("eight.mp4", seconds: 8)
+    let titled = Clip.make("titled.mov", seconds: 3, width: 1280, height: 720, title: "Check Film")
+    let hdr = Clip.bright("hdr.mov")
+    let wrong = Fixture.text("not-a-film.mp4", "hello")
+
+    var all: [URL] { [reel, wide, upright, mute, eight, titled, hdr] }
+}
+
+func checkMoreMedia() {
+    section("Media: trimming, cropping, turning, stills and speech")
+    let shots = Shots()
+    let kept = shots.all.map { ($0, try? Data(contentsOf: $0)) }
+    let keys = stored(shots.reel).filter(\.key).map(\.time)
+    print("     reel.mp4: \(Reel.numbers(shots.reel).count) frames, key frames at \(keys)")
+    check(Reel.numbers(shots.reel) == Reel.span(0, 90) && keys == [0, 1, 2], "the made-up reel is as meant: 90 numbered frames, a key frame each second")
+
+    checkTimes()
+    checkTrimVideo(shots)
+    checkCropVideo(shots)
+    checkRotateVideo(shots)
+    checkVideoFrames(shots)
+    checkGIFToVideo(shots)
+    checkTrimAudio()
+    checkTranscribe(shots)
+
+    check(kept.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 && $0.1 != nil }, "every video these tools were given is still there, unchanged")
+}
+
+private func checkTimes() {
+    let good: [(String, Double)] = [
+        ("75", 75), ("62.5", 62.5), ("0:05", 5), ("1:02.5", 62.5), ("1:02:03", 3723), (" 1:2 ", 62), ("1m2s", 62), ("1m 2.5s", 62.5),
+        ("90s", 90), ("2m", 120), ("1h2m3s", 3723), ("1h", 3600), ("1 min 30 sec", 90), ("1m30", 90), ("1h30", 5400), ("0", 0),
+        ("1:02,5", 62.5), (".5", 0.5), ("2 Minutes", 120), ("1:75", 135),
+    ]
+    let read = good.map { Clock.read($0.0) }
+    check(zip(read, good).allSatisfy { $0 == $1.1 }, "times are read however they are typed: \(good.map(\.0).prefix(8).joined(separator: ", ")) and so on")
+    if !zip(read, good).allSatisfy({ $0 == $1.1 }) { print("     read: \(read)") }
+    let bad = ["", "abc", "-5", "1:", ":30", "1:2:3:4", "1.5:00", "5x", "1s2m", "1m2m", "ten", "1e5", "1 2", "٣"]
+    check(bad.allSatisfy { Clock.read($0) == nil }, "and what is not a time is not taken for one")
+    if !bad.allSatisfy({ Clock.read($0) == nil }) { print("     taken for times: \(bad.filter { Clock.read($0) != nil })") }
+    let shown = [0, 5, 7.5, 62, 62.25, 3723, 59.999].map { Clock.text($0) }
+    check(shown == ["0:00", "0:05", "0:07.5", "1:02", "1:02.25", "1:02:03", "1:00"], "lengths are written as a clock: \(shown.joined(separator: ", "))")
+    check(Clock.time(0.7) == CMTime(value: 63000, timescale: 90000) && Clock.time(1001.0 / 30000) == CMTime(value: 3003, timescale: 90000), "a typed time lands exactly on the frame that starts then")
+}
+
+private func checkTrimVideo(_ shots: Shots) {
+    let tool = TrimVideo(), reel = shots.reel
+    let made = watch(tool, [reel], ["from": "0:00.5", "to": "1.5"])
+    if let file = made.outputs.first?.file {
+        let now = Reel.frames(file)
+        print("     0:00.5 to 1.5, exact: frames \(now.first?.number ?? -1) to \(now.last?.number ?? -1), \(now.count) in all, \(playingTime(file)) s, note \"\(made.outputs[0].note)\"")
+        check(now.map(\.number) == Reel.span(15, 45), "Trim Video, exact, from 0:00.5 to 1.5 keeps frames 15 to 44 and no others")
+        check(zip(now, 0...).allSatisfy { near($0.time, Double($1) / 30, 0.002) }, "each is shown a thirtieth of a second after the last, from nought")
+        check(near(playingTime(file), 1, 0.03) && size(file, is: 320, 180) && inside(file).picture == "avc1" && file.pathExtension == "mp4", "it plays for a second, at the same size, as H.264 in an MP4")
+        check(made.outputs[0].note == "0:01 long" && made.left == ["reel.mp4"], "the note says the new length, and nothing else is left in the folder")
+        let first = tone(file, from: 0.05, to: 0.45), second = tone(file, from: 0.55, to: 0.95)
+        print("     sound: \(first.pitch) Hz then \(second.pitch) Hz")
+        check(near(first.pitch, 400, 12) && near(second.pitch, 600, 12) && first.level > 0.2, "the sound is cut at the same place: the first note for half a second, then the second")
+        check(made.reports.count > 5 && made.reports == made.reports.sorted() && made.reports.last == 1, "progress climbs to the end")
+    } else {
+        check(false, "Trim Video, exact: \(made.outputs.first?.note ?? "")")
+    }
+    let head = Reel.numbers(run(tool, [reel], ["to": "0:02"]).first?.file)
+    let tail = run(tool, [reel], ["from": "2.5"]).first
+    check(head == Reel.span(0, 60) && Reel.numbers(tail?.file) == Reel.span(75, 90) && tail?.note == "0:00.5 long", "an empty start means the start, and an empty end the end")
+    let between = run(tool, [reel], ["from": "0.51", "to": "1m"]).first?.file.map { Reel.frames($0) } ?? []
+    print("     from 0.51: frames \(between.first?.number ?? -1) to \(between.last?.number ?? -1), the first two shown at \(between.prefix(2).map(\.time))")
+    check(between.first?.number == 15 && between.last?.number == 89, "a time between two frames starts with the frame on screen then, and an end past the end is the end")
+
+    // Fast: nothing is saved again, so it starts at a key frame.
+    let lying = stored(reel)
+    let quick = watch(tool, [reel], ["from": "1.5", "to": "2.5", "cut": "fast"])
+    if let file = quick.outputs.first?.file {
+        let now = Reel.frames(file)
+        let bytes = lying.filter { $0.time >= 0.999 && $0.time < 2.499 }.map(\.bytes).reduce(0, +)
+        print("     1.5 to 2.5, fast: frames \(now.first?.number ?? -1) to \(now.last?.number ?? -1), \(playingTime(file)) s, \(inside(file).pictureBytes) bytes of picture against \(bytes) in the original, note \"\(quick.outputs[0].note)\"")
+        check(now.map(\.number) == Reel.span(30, 75), "Fast from 1.5 to 2.5 starts at the key frame before, at 1 second: frames 30 to 74")
+        check(Int(inside(file).pictureBytes) == bytes && stored(file).first?.key == true && stored(file).count == 45, "the picture is the original's own bytes, not saved again, and opens with a key frame")
+        check(near(playingTime(file), 1.5, 0.03) && quick.outputs[0].note == "0:01.5 long, starts 0:00.5 early" && quick.left == ["reel.mp4"], "the note says how long it is and how early it starts")
+        let first = tone(file, from: 0.05, to: 0.95), second = tone(file, from: 1.05, to: 1.45)
+        check(near(first.pitch, 600, 12) && near(second.pitch, 800, 12), "and the sound starts at the same place")
+    } else {
+        check(false, "Trim Video, fast: \(quick.outputs.first?.note ?? "")")
+    }
+    let onKey = run(tool, [reel], ["from": "1", "cut": "fast"]).first
+    check(onKey?.note == "0:02 long" && Reel.numbers(onKey?.file) == Reel.span(30, 90), "Fast from a key frame starts on the very frame")
+    let shuffled = Reel.make("shuffled.mov", key: 45, reorder: true)
+    let order = stored(shuffled)
+    print("     shuffled.mov: stored in the order \(order.prefix(8).map { Int(($0.time * 30).rounded()) }), key frames at \(order.filter(\.key).map(\.time))")
+    let cut = run(tool, [shuffled], ["from": "2", "cut": "fast"]).first
+    print("     fast from 2 seconds: frames \(Reel.numbers(cut?.file).first ?? -1) to \(Reel.numbers(cut?.file).last ?? -1), note \"\(cut?.note ?? "")\"")
+    check(order.map(\.time) != order.map(\.time).sorted() && Reel.numbers(cut?.file) == Reel.span(45, 90) && cut?.file?.pathExtension == "mov", "a MOV whose frames are stored out of order is cut at its key frame too, and stays a MOV")
+    check(Reel.numbers(run(tool, [shuffled], ["from": "2", "to": "2.5"]).first?.file) == Reel.span(60, 75), "and exactly, on the very frame")
+
+    // A video that was cut before can start part way into its stored frames, which keep their old times.
+    if let before = try? Movie.open(reel), let part = try? Stretch(before, CMTimeRange(start: Clock.time(0.5), end: before.length)) {
+        let again = Fixture.folder.appendingPathComponent("cut-before.mp4")
+        try? Rewrap.save(part.whole, to: again, as: .mp4, Job(inputs: [], settings: Settings(), folder: Fixture.folder))
+        let once = run(tool, [again], ["from": "0.7", "cut": "fast"]).first
+        print("     a video that starts at its frame \(Reel.numbers(again).first ?? -1), with \(stored(again).count) stored for \(Reel.numbers(again).count) shown: fast from 0.7 gives frames from \(Reel.numbers(once?.file).first ?? -1), \(once?.file.map { stored($0).count } ?? 0) stored, note \"\(once?.note ?? "")\"")
+        check(Reel.numbers(again).first == 15 && stored(again).count > 75, "a video cut before can hold frames from before its start")
+        check(Reel.numbers(once?.file) == Reel.span(30, 90) && once?.file.map { stored($0).count } == 60 && once?.note == "0:02 long, starts 0:00.2 early", "Fast finds its true key frame, and takes none from before it")
+        check(Reel.numbers(run(tool, [again], ["from": "0.7", "to": "1"]).first?.file) == Reel.span(36, 45), "and exact still cuts on the very frame")
+    } else {
+        check(false, "a video cut before could not be made")
+    }
+
+    for cut in ["exact", "fast"] {
+        let side = run(tool, [shots.upright], ["from": "0.5", "to": "1.5", "cut": cut]).first?.file
+        let gap = side.map { apart(look(shots.upright, at: 1), look($0, at: playingTime($0) - 0.5)) } ?? 255
+        print("     upright, \(cut): shown at \(side.map { videoSize($0) } ?? .zero), \(side.map { playingTime($0) } ?? 0) s, differs by \(gap)")
+        check(size(side, is: 360, 640) && gap < 12, "a video held upright stays the right way up (\(cut))")
+    }
+    check(run(tool, [shots.titled], ["to": "1"]).first?.file.map { inside($0).title } == "Check Film" && run(tool, [shots.titled], ["to": "1", "cut": "fast"]).first?.file.map { inside($0).title } == "Check Film", "the title is kept either way")
+    let quiet = run(tool, [shots.mute], ["from": "1"]).first?.file
+    check(quiet.map { !hasSound($0) && near(playingTime($0), 1, 0.03) } == true, "a video with no sound works too")
+    let wide = run(tool, [shots.hdr], ["from": "0.5", "to": "1.5"]).first?.file
+    let was = inside(shots.hdr), now = wide.map { inside($0) } ?? Inside()
+    print("     HDR, exact: \(now.picture), \(now.curve), \(now.deep ? "ten" : "eight") bits, \(now.frames) frames, look differs by \(wide.map { apart(look(shots.hdr, at: 1), look($0, at: 0.5)) } ?? 255)")
+    check(now.picture == "hvc1" && now.deep && now.curve == was.curve && now.frames == 30 && wide.map { apart(look(shots.hdr, at: 1), look($0, at: 0.5)) < 4 } == true, "an HDR video keeps its ten bits and wide range of light")
+
+    let all = run(tool, [reel], ["from": "0", "to": "10"]).first
+    check(all?.note == "Nothing to trim" && all?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: reel)), "times that keep everything give a copy, with the note \"Nothing to trim\"")
+    let wants: [([String: String], String)] = [
+        (["from": "soon"], "\"soon\" is not a time. Write it like 1:30 or 90."), ([:], "Type where to start, where to end, or both."),
+        (["from": "2", "to": "1"], "The end has to come after the start."), (["from": "0:05"], "This video is only 0:03 long, so it cannot start at 0:05."),
+        (["to": "0"], "The end cannot be at the very start."), (["from": "1", "to": "1"], "The end has to come after the start."),
+    ]
+    let said = wants.map { run(tool, [reel], $0.0).first }
+    check(zip(said, wants).allSatisfy { $0?.failed == true && $0?.note == $1.1 }, "times that make no sense fail plainly: \(wants.map(\.1).joined(separator: " "))")
+    if !zip(said, wants).allSatisfy({ $0?.failed == true && $0?.note == $1.1 }) { print("     said: \(said.map { $0?.note ?? "" })") }
+    let mixed = run(tool, [shots.wrong, reel], ["to": "1"])
+    check(mixed.count == 2 && mixed[0].failed && mixed[0].note.contains("not a video") && !mixed[1].failed, "a file that is not a video fails with a plain reason and the rest carry on")
+    let halted = watch(tool, [shots.eight], ["from": "1"], stopAt: 0.3), early = watch(tool, [shots.eight], ["from": "1", "cut": "fast"], stopAt: 0)
+    check(halted.stopped && halted.left.isEmpty && early.stopped && early.left.isEmpty, "stopped, it leaves no half-made file, exact or fast")
+
+    let dozen = (0..<12).map { Reel.make("many-\($0).mp4", seconds: 2, sound: $0 % 3 != 0) }
+    for cut in ["exact", "fast"] {
+        let settings = ["from": "0.7", "to": "1.6", "cut": cut]
+        let together = run(tool, dozen, settings)
+        let alone = dozen.map { run(tool, [$0], settings).first }
+        let same = together.count == 12 && zip(together, alone).allSatisfy { both, one in
+            guard let both = both.file, let one = one?.file else { return false }
+            return Reel.numbers(both) == Reel.numbers(one) && near(playingTime(both), playingTime(one), 0.001) && hasSound(both) == hasSound(one)
+        }
+        check(same && Reel.numbers(together.first?.file) == (cut == "exact" ? Reel.span(21, 48) : Reel.span(0, 48)), "a dozen videos trimmed at once (\(cut)) come out as each does alone")
+    }
+}
+
+private func checkCropVideo(_ shots: Shots) {
+    let tool = CropVideo(), wide = shots.wide
+    let sizes: [(CGSize, Double, Double, String, CGRect)] = [
+        (CGSize(width: 1920, height: 1080), 1, 1, "middle", CGRect(x: 420, y: 0, width: 1080, height: 1080)),
+        (CGSize(width: 1080, height: 1920), 4, 5, "start", CGRect(x: 0, y: 0, width: 1080, height: 1350)),
+        (CGSize(width: 1080, height: 1920), 4, 5, "end", CGRect(x: 0, y: 570, width: 1080, height: 1350)),
+        (CGSize(width: 853, height: 480), 9, 16, "end", CGRect(x: 583, y: 0, width: 270, height: 480)),
+        (CGSize(width: 640, height: 360), 9, 16, "middle", CGRect(x: 219, y: 0, width: 202, height: 360)),
+        (CGSize(width: 641, height: 361), 16, 9, "middle", CGRect(x: 1, y: 1, width: 640, height: 360)),
+    ]
+    let parts = sizes.map { CropVideo.part(of: $0.0, wide: $0.1, tall: $0.2, keep: $0.3) }
+    check(parts == sizes.map(\.4), "Crop Video works out the part to keep: as much as fits, with whole, even sides")
+    if parts != sizes.map(\.4) { print("     parts: \(parts)") }
+
+    let was = inside(wide), whole = frame(wide, at: 1)
+    let made = watch(tool, [wide])
+    if let file = made.outputs.first?.file {
+        let now = inside(file)
+        let gap = apart(dots(part(whole, 140, 0, 360, 360)), look(file, at: 1)), stray = apart(dots(part(whole, 0, 0, 360, 360)), look(file, at: 1))
+        print("     640 by 360 to a square: \(videoSize(file)), \(now.frames) frames, \(playingTime(file)) s, differs from the middle of the original by \(gap) and from its left by \(stray), note \"\(made.outputs[0].note)\"")
+        check(size(file, is: 360, 360) && file.pathExtension == "mp4" && now.picture == "avc1" && now.frames == 60 && near(playingTime(file), 2, 0.03), "a 640 by 360 video becomes a square 360 by 360, with every frame")
+        check(gap < 12 && stray > gap * 2, "it shows the middle of the picture, and not some other part")
+        check(now.sound == "aac " && now.soundBytes == was.soundBytes && near(tone(file).pitch, 440, 5), "the sound is kept as it was, not saved again")
+        check(made.outputs[0].note == "360 × 360" && made.left == ["wide.mp4"] && made.reports.last == 1, "the note says the new size, and nothing else is left in the folder")
+    } else {
+        check(false, "Crop Video: \(made.outputs.first?.note ?? "")")
+    }
+    let left = run(tool, [wide], ["keep": "start"]).first?.file, right = run(tool, [wide], ["keep": "end"]).first?.file
+    let gaps = [apart(dots(part(whole, 0, 0, 360, 360)), left.map { look($0, at: 1) } ?? []), apart(dots(part(whole, 280, 0, 360, 360)), right.map { look($0, at: 1) } ?? [])]
+    print("     keeping the start differs from the left of the original by \(gaps[0]), the end from its right by \(gaps[1])")
+    check(gaps[0] < 12 && left.map { whiteCorner(look($0, at: 1)) } == "top left", "Start keeps the left of a wide picture, white corner and all")
+    check(gaps[1] < 12 && right.map { whiteCorner(look($0, at: 1)) } == "", "End keeps the right")
+    for (shape, width, height) in [("9:16", 202, 360), ("4:5", 288, 360), ("4:3", 480, 360)] {
+        let shaped = run(tool, [wide], ["shape": shape]).first?.file
+        let gap = apart(dots(part(whole, (640 - width) / 2, 0, width, height)), shaped.map { look($0, at: 1) } ?? [])
+        check(size(shaped, is: width, height) && gap < 12, "\(shape) makes it \(width) by \(height)")
+    }
+    let same = run(tool, [wide], ["shape": "16:9"]).first
+    check(same?.note == "Already that shape" && same?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: wide)), "a video that has the shape already is copied, with the note \"Already that shape\"")
+
+    // Held upright, the picture is 360 by 640 with its white corner at the top right.
+    let tall = frame(shots.upright, at: 1)
+    let top = run(tool, [shots.upright], ["keep": "start"]).first?.file, bottom = run(tool, [shots.upright], ["keep": "end"]).first?.file
+    let ups = [apart(dots(part(tall, 0, 0, 360, 360)), top.map { look($0, at: 1) } ?? []), apart(dots(part(tall, 0, 280, 360, 360)), bottom.map { look($0, at: 1) } ?? [])]
+    print("     upright: the start differs from the top of the original by \(ups[0]), the end from its bottom by \(ups[1])")
+    check(size(top, is: 360, 360) && ups[0] < 12 && top.map { whiteCorner(look($0, at: 1)) } == "top right", "Start keeps the top of a video held upright, the right way up")
+    check(size(bottom, is: 360, 360) && ups[1] < 12 && bottom.map { whiteCorner(look($0, at: 1)) } == "", "End keeps the bottom")
+    let across = run(tool, [shots.upright], ["shape": "16:9"]).first?.file
+    check(size(across, is: 360, 202) && apart(dots(part(tall, 0, 219, 360, 202)), across.map { look($0, at: 1) } ?? []) < 12, "16:9 of an upright video is 360 by 202, from its middle")
+    check(across.map { apart(look($0, at: 1), dots(frame($0, at: 1, upright: false))) < 1 } == true, "the new video is stored the right way up, with no turn left for a player to make")
+    check(run(tool, [shots.upright], ["shape": "9:16"]).first?.note == "Already that shape", "and 9:16 is the shape it has already")
+
+    let bright = run(tool, [shots.hdr]).first?.file
+    let hdr = bright.map { apart(dots(part(frame(shots.hdr, at: 1), 280, 0, 720, 720)), look($0, at: 1)) } ?? 255
+    print("     HDR: \(bright.map { inside($0).curve } ?? ""), differs by \(hdr)")
+    check(size(bright, is: 720, 720) && bright.map { inside($0).curve } == "ITU_R_709_2" && hdr < 12, "an HDR video is cropped and brought to the plain range")
+    check(run(tool, [shots.titled]).first?.file.map { inside($0).title == "Check Film" && videoSize($0) == CGSize(width: 720, height: 720) } == true, "the title is kept")
+    check(run(tool, [shots.mute]).first?.file.map { !hasSound($0) && near(playingTime($0), 2, 0.03) } == true, "a video with no sound works too")
+    let mixed = run(tool, [shots.wrong, wide])
+    check(mixed.count == 2 && mixed[0].failed && mixed[0].note.contains("not a video") && !mixed[1].failed, "a file that is not a video fails with a plain reason and the rest carry on")
+    let halted = watch(tool, [shots.eight], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty, "stopped part way, it leaves no half-made file")
+
+    let dozen = (0..<12).map { Clip.make("crop-\($0).mp4", seconds: 1, width: 320 + $0 * 16, height: 180, busy: false, sound: $0 % 2 == 0 ? .aac : .none) }
+    let together = run(tool, dozen, ["keep": "end"]), alone = dozen.map { run(tool, [$0], ["keep": "end"]).first }
+    let same12 = together.count == 12 && zip(together, alone).allSatisfy { both, one in
+        guard let both = both.file, let one = one?.file else { return false }
+        return videoSize(both) == CGSize(width: 180, height: 180) && inside(both).frames == 30 && hasSound(both) == hasSound(one)
+            && apart(look(both, at: 0.5), look(one, at: 0.5)) < 1
+    }
+    check(same12, "a dozen videos cropped at once come out as each does alone")
+}
+
+private func checkRotateVideo(_ shots: Shots) {
+    let tool = RotateVideo(), wide = shots.wide
+    let was = inside(wide), before = look(wide, at: 1)
+    check(whiteCorner(before) == "top left" && size(wide, is: 640, 360), "the made-up video has its white corner at the top left")
+
+    // A turn alone: only the file's note of which way up it goes changes.
+    for (turn, width, height, corner) in [("right", 360, 640, "top right"), ("left", 360, 640, "bottom left"), ("half", 640, 360, "bottom right")] {
+        let made = watch(tool, [wide], ["turn": turn])
+        let file = made.outputs.first?.file, now = file.map { inside($0) } ?? Inside()
+        let after = file.map { look($0, at: 1) } ?? []
+        print("     \(turn): players show \(file.map { videoSize($0) } ?? .zero), white corner \(whiteCorner(after)), differs from the original turned by \(apart(after, turnedLook(before, turn))), \(now.pictureBytes) bytes of picture against \(was.pictureBytes)")
+        check(size(file, is: width, height) && whiteCorner(after) == corner, "Rotate Video, \(turn): players show it \(width) by \(height), and a frame read back has the white corner at the \(corner)")
+        check(apart(after, turnedLook(before, turn)) < 1, "the whole frame is the original's, turned")
+        check(now.pictureBytes == was.pictureBytes && now.soundBytes == was.soundBytes && now.frames == 60 && file?.pathExtension == "mp4" && made.left == ["wide.mp4"], "nothing is saved again: the picture and sound are the original's own bytes, in an MP4")
+    }
+    // A video that is already turned: the new turn is added to its own.
+    let up = shots.upright
+    for (turn, width, height, corner) in [("right", 640, 360, "bottom right"), ("left", 640, 360, "top left"), ("half", 360, 640, "bottom left")] {
+        let file = run(tool, [up], ["turn": turn]).first?.file
+        let after = file.map { look($0, at: 1) } ?? []
+        check(size(file, is: width, height) && whiteCorner(after) == corner && apart(after, turnedLook(look(up, at: 1), turn)) < 1 && file.map { inside($0).pictureBytes } == inside(up).pictureBytes && file?.pathExtension == "mov", "a video held upright, turned \(turn), is \(width) by \(height) with its corner at the \(corner), untouched, still a MOV")
+    }
+    let round = run(tool, [wide], ["turn": "right"]).first?.file.flatMap { run(tool, [$0], ["turn": "left"]).first?.file }
+    check(round.map { apart(look($0, at: 1), before) < 0.001 && videoSize($0) == CGSize(width: 640, height: 360) } == true, "right and then left is back where it started")
+
+    // A flip: the picture is drawn again, so that every player shows it flipped.
+    let flips: [(String, String, Int, Int, String, [String])] = [
+        ("none", "sideways", 640, 360, "top right", ["sideways"]), ("none", "upside", 640, 360, "bottom left", ["upside"]),
+        ("right", "sideways", 360, 640, "top left", ["right", "sideways"]), ("left", "upside", 360, 640, "top left", ["left", "upside"]),
+        ("half", "sideways", 640, 360, "bottom left", ["half", "sideways"]),
+    ]
+    for (turn, flip, width, height, corner, steps) in flips {
+        let made = run(tool, [wide], ["turn": turn, "flip": flip]).first
+        let file = made?.file, now = file.map { inside($0) } ?? Inside()
+        let after = file.map { look($0, at: 1) } ?? []
+        let meant = steps.reduce(before) { turnedLook($0, $1) }
+        print("     turn \(turn), flip \(flip): \(file.map { videoSize($0) } ?? .zero), white corner \(whiteCorner(after)), differs by \(apart(after, meant))")
+        check(size(file, is: width, height) && whiteCorner(after) == corner && apart(after, meant) < 12, "turn \(turn) with flip \(flip) is \(width) by \(height) with the white corner at the \(corner)")
+        check(file.map { apart(after, dots(frame($0, at: 1, upright: false))) < 1 } == true && now.picture == "avc1" && now.frames == 60 && now.soundBytes == was.soundBytes && made?.note == "Saved again to flip it", "the flip is in the picture itself, saved again, with the sound as it was")
+    }
+    let both = run(tool, [up], ["turn": "none", "flip": "sideways"]).first?.file
+    check(size(both, is: 360, 640) && both.map { whiteCorner(look($0, at: 1)) } == "top left" && both.map { apart(look($0, at: 1), turnedLook(look(up, at: 1), "sideways")) < 12 } == true, "a video held upright is flipped the way it is shown")
+
+    let points: [(String, String, CGPoint)] = [("right", "none", CGPoint(x: 360, y: 0)), ("left", "none", CGPoint(x: 0, y: 640)), ("half", "none", CGPoint(x: 640, y: 360)), ("none", "sideways", CGPoint(x: 640, y: 0)), ("right", "upside", CGPoint(x: 360, y: 640))]
+    check(points.allSatisfy { CGPoint.zero.applying(RotateVideo.move(CGSize(width: 640, height: 360), .identity, turning: $0.0, flipping: $0.1)) == $0.2 }, "the top left corner of a 640 by 360 picture goes where each turn and flip should send it")
+
+    let hdr = run(tool, [shots.hdr], ["turn": "left"]).first?.file
+    check(size(hdr, is: 720, 1280) && hdr.map { inside($0).pictureBytes == inside(shots.hdr).pictureBytes && inside($0).curve == inside(shots.hdr).curve && inside($0).deep } == true, "an HDR video is turned untouched, wide range and all")
+    let flipped = run(tool, [shots.hdr], ["turn": "none", "flip": "upside"]).first?.file
+    let gap = flipped.map { apart(look($0, at: 1), turnedLook(look(shots.hdr, at: 1), "upside")) } ?? 255
+    print("     HDR flipped: \(flipped.map { inside($0).curve } ?? ""), differs by \(gap)")
+    check(flipped.map { inside($0).curve } == "ITU_R_709_2" && gap < 12, "flipped, it is brought to the plain range")
+    check(run(tool, [shots.titled]).first?.file.map { inside($0).title } == "Check Film" && run(tool, [shots.titled], ["flip": "upside"]).first?.file.map { inside($0).title } == "Check Film", "the title is kept either way")
+    check(run(tool, [shots.mute], ["turn": "half"]).first?.file.map { !hasSound($0) && near(playingTime($0), 2, 0.03) } == true, "a video with no sound works too")
+    check(run(tool, [wide], ["turn": "none"]).first.map { $0.failed && $0.note == "Choose a turn or a flip first." } == true, "no turn and no flip is refused plainly")
+    let mixed = run(tool, [shots.wrong, wide])
+    check(mixed.count == 2 && mixed[0].failed && mixed[0].note.contains("not a video") && !mixed[1].failed, "a file that is not a video fails with a plain reason and the rest carry on")
+    let halted = watch(tool, [shots.eight], ["flip": "sideways"], stopAt: 0.3), early = watch(tool, [shots.eight], stopAt: 0)
+    check(halted.stopped && halted.left.isEmpty && early.stopped && early.left.isEmpty, "stopped, it leaves no half-made file, flipping or only turning")
+
+    let dozen = (0..<12).map { Clip.make("turn-\($0).mp4", seconds: 1, width: 320 + $0 * 16, height: 180, busy: false, sound: $0 % 2 == 0 ? .aac : .none) }
+    for settings in [["turn": "right"], ["turn": "right", "flip": "upside"]] {
+        let together = run(tool, dozen, settings), alone = dozen.map { run(tool, [$0], settings).first }
+        let same = together.count == 12 && zip(zip(together, alone), dozen).allSatisfy { made, original in
+            guard let both = made.0.file, let one = made.1?.file else { return false }
+            return videoSize(both) == CGSize(width: 180, height: videoSize(original).width) && inside(both).frames == 30 && hasSound(both) == hasSound(original)
+                && apart(look(both, at: 0.5), look(one, at: 0.5)) < 1
+        }
+        check(same, "a dozen videos turned at once\(settings.count > 1 ? " and flipped" : "") come out as each does alone")
+    }
+}
+
+private func checkVideoFrames(_ shots: Shots) {
+    let tool = VideoFrames(), reel = shots.reel
+    let named = [VideoFrames.name(5, length: 60, fine: false), VideoFrames.name(65, length: 600, fine: false), VideoFrames.name(3725, length: 7300, fine: false), VideoFrames.name(5.0333, length: 60, fine: true), VideoFrames.name(599.5, length: 36000, fine: true)]
+    check(named == ["0m05s", "01m05s", "1h02m05s", "0m05.033s", "00h09m59.500s"], "Grab Frames names a still by its time: \(named.joined(separator: ", "))")
+    let whens = [VideoFrames.moments("second", length: 3), VideoFrames.moments("5-seconds", length: 12.5), VideoFrames.moments("10-seconds", length: 9), VideoFrames.moments("ten", length: 20)]
+    check(whens == [[0, 1, 2], [0, 5, 10], [0], [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]], "and works out the moments to take them at")
+
+    let made = watch(tool, [reel])
+    let folder = made.outputs.first?.file
+    let stills = names(in: folder)
+    print("     every second of a 3 second video: \(stills), note \"\(made.outputs.first?.note ?? "")\"")
+    check(folder?.lastPathComponent == "reel" && folder?.isFolder == true && stills == ["reel 0m00s.png", "reel 0m01s.png", "reel 0m02s.png"], "every second of a 3 second video makes a folder with three stills, each named with its time")
+    check(stills.map { Reel.number(in: folder!.appendingPathComponent($0)) } == [0, 30, 60], "each is the very frame on screen at that time: numbers 0, 30 and 60")
+    check(stills.allSatisfy { Picture.size(folder!.appendingPathComponent($0)).map { $0.width == 320 && $0.height == 180 } == true && opening(folder!.appendingPathComponent($0), 3, skip: 1) == "PNG" }, "each is a PNG the size of the video")
+    check(made.outputs.first?.note == "3 stills" && made.left.count == 4 && made.reports.last == 1, "the note counts them, and the folder holds nothing else")
+
+    let every = run(tool, [reel], ["every": "frame"]).first
+    let all = names(in: every?.file)
+    let numbers = all.map { Reel.number(in: every!.file!.appendingPathComponent($0)) }
+    print("     every frame: \(all.count) stills, from \(all.first ?? "") to \(all.last ?? "")")
+    check(all.count == 90 && numbers == Reel.span(0, 90).map { Optional($0) } && every?.note == "90 stills", "every frame makes one still for each of the 90 frames, in order")
+    check(all.first == "reel 0m00.000s.png" && all.dropFirst().first == "reel 0m00.033s.png" && all.last == "reel 0m02.967s.png", "named to the thousandth of a second")
+    let ten = run(tool, [reel], ["every": "ten"]).first
+    let spread = names(in: ten?.file)
+    check(spread.map { Reel.number(in: ten!.file!.appendingPathComponent($0)) } == [4, 13, 22, 31, 40, 49, 58, 67, 76, 85] && spread.first == "reel 0m00.150s.png" && ten?.note == "10 stills", "ten in all are spread evenly through the video")
+    let fives = run(tool, [shots.eight], ["every": "5-seconds"]).first, tens = run(tool, [shots.eight], ["every": "10-seconds"]).first
+    check(names(in: fives?.file) == ["eight 0m00s.png", "eight 0m05s.png"] && names(in: tens?.file) == ["eight 0m00s.png"] && tens?.note == "1 still", "every 5 seconds of 8 makes two stills, and every 10 makes one")
+    let few = Reel.make("few.mp4", seconds: 1, fps: 4, sound: false)
+    let short = run(tool, [few], ["every": "ten"]).first
+    check(names(in: short?.file).map { Reel.number(in: short!.file!.appendingPathComponent($0)) } == [0, 1, 2, 3] && short?.note == "4 stills", "a video with only four frames gives four stills, not the same ones over again")
+
+    let jpeg = run(tool, [shots.wide], ["format": "jpeg"]).first, png = run(tool, [shots.wide]).first
+    let small = names(in: jpeg?.file)
+    print("     as JPEG \(Bytes.text(jpeg?.file?.bytes ?? 0)), as PNG \(Bytes.text(png?.file?.bytes ?? 0))")
+    check(small == ["wide 0m00s.jpg", "wide 0m01s.jpg"] && small.allSatisfy { opening(jpeg!.file!.appendingPathComponent($0), 2) == "\u{FF}\u{D8}" } && (jpeg?.file?.bytes ?? 0) < (png?.file?.bytes ?? 0) / 2, "JPEG stills are real JPEGs, less than half the size")
+    if let folder = png?.file, let frames = run(tool, [shots.wide], ["every": "frame"]).first?.file {
+        let still = dots(try? Picture.load(folder.appendingPathComponent("wide 0m01s.png")))
+        let same = dots(try? Picture.load(frames.appendingPathComponent("wide 0m01.000s.png"))), other = dots(try? Picture.load(frames.appendingPathComponent("wide 0m00.500s.png")))
+        print("     a still differs from what a player shows by \(apart(still, look(shots.wide, at: 1))), from the same frame taken the other way by \(apart(still, same)), from another frame by \(apart(still, other))")
+        check(apart(still, look(shots.wide, at: 1)) < 2 && apart(still, same) < 2 && apart(still, other) > 4, "a still has the colours a player shows, whichever way it was taken")
+    } else {
+        check(false, "stills of wide.mp4 could not be taken")
+    }
+
+    for kind in ["second", "frame"] {
+        let side = run(tool, [shots.upright], ["every": kind]).first?.file
+        let name = kind == "second" ? "upright 0m01s.png" : "upright 0m01.000s.png"
+        let still = side.map { $0.appendingPathComponent(name) }
+        let seen = dots(still.flatMap { try? Picture.load($0) })
+        print("     upright, every \(kind): \(still.flatMap { Picture.size($0) }.map { "\($0.width) by \($0.height)" } ?? "nothing"), white corner \(whiteCorner(seen)), differs by \(apart(seen, look(shots.upright, at: 1)))")
+        check(still.flatMap { Picture.size($0) }.map { $0.width == 360 && $0.height == 640 } == true && whiteCorner(seen) == "top right" && apart(seen, look(shots.upright, at: 1)) < 2, "a video held upright gives upright stills (every \(kind))")
+        let light = run(tool, [shots.hdr], ["every": kind]).first?.file.map { $0.appendingPathComponent(kind == "second" ? "hdr 0m01s.png" : "hdr 0m01.000s.png") }
+        let gap = apart(dots(light.flatMap { try? Picture.load($0) }), look(shots.hdr, at: 1))
+        print("     HDR, every \(kind): differs from what a player shows by \(gap)")
+        check(gap < 12, "an HDR video gives stills that look as a player shows it (every \(kind))")
+    }
+
+    let twin = Reel.make("reel.mov", seconds: 1)
+    let pair = run(tool, [reel, twin], ["every": "ten"])
+    let firsts = pair.map { made in names(in: made.file).first.flatMap { Reel.number(in: made.file!.appendingPathComponent($0)) } ?? -1 }
+    check(pair.count == 2 && Set(pair.compactMap { $0.file?.lastPathComponent }) == ["reel", "reel 2"] && firsts == [4, 1] && pair.allSatisfy { names(in: $0.file).count == 10 }, "two videos with the same name get a folder each, with their own stills")
+    let mixed = run(tool, [shots.wrong, reel])
+    check(mixed.count == 2 && mixed[0].failed && mixed[0].note.contains("not a video") && !mixed[1].failed, "a file that is not a video fails with a plain reason and the rest carry on")
+    let halted = watch(tool, [shots.eight], ["every": "frame"], stopAt: 0.3), timed = watch(tool, [Reel.make("minute.mp4", seconds: 40, fps: 10, sound: false)], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty && timed.stopped && timed.left.isEmpty, "stopped part way, it leaves no folder behind, every frame or every second")
+
+    // Memory: a still is saved and let go before the next is read, however many there are.
+    var most: [Double] = [], took = 0.0
+    for film in [Clip.make("short.mov", seconds: 1, width: 1280, height: 720), Clip.make("longer.mov", seconds: 6, width: 1280, height: 720)] {
+        let folder = scratch.appendingPathComponent("out/frames-memory-\(most.count)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let before = footprint(), began = Date()
+        var peak = before
+        let job = Job(inputs: [film], settings: Settings(for: tool.options, ["every": "frame"]), folder: folder, report: { _, _ in peak = max(peak, footprint()) })
+        let made = try? tool.run(job)
+        most.append(peak - before)
+        took = Date().timeIntervalSince(began)
+        if most.count == 2 { check(made?.first?.note == "180 stills", "six seconds of 720p video gives 180 stills") }
+    }
+    print("     memory grew by \(Int(most[0])) MB for 30 stills of 720p and by \(Int(most[1])) MB for 180, which took \(String(format: "%.1f", took)) seconds")
+    check(most[1] < most[0] + 40, "taking six times as many stills takes no more memory")
+
+    let dozen = (0..<12).map { Reel.make("stills-\($0).mp4", seconds: 1, fps: 10 + $0, sound: false) }
+    let together = run(tool, dozen, ["every": "frame"]), alone = dozen.map { run(tool, [$0], ["every": "frame"]).first }
+    let same = together.count == 12 && zip(together, alone).enumerated().allSatisfy { index, made in
+        guard let both = made.0.file, let one = made.1?.file else { return false }
+        let files = names(in: both)
+        return files.count == 10 + index && files == names(in: one)
+            && files.map { Reel.number(in: both.appendingPathComponent($0)) } == Reel.span(0, 10 + index).map { Optional($0) }
+    }
+    check(same, "a dozen videos done at once each get their own folder, with the stills each gets alone")
+}
+
+private func checkGIFToVideo(_ shots: Shots) {
+    let tool = GIFToVideo()
+    let delays = [0.1, 0.25, 0.5, 0.07]
+    let count = Loop.make("count.gif", delays: delays)
+    let found = animation(count)
+    check(found.count == 4 && found.width == 101 && found.height == 75 && zip(found.delays, delays).allSatisfy { near($0, $1, 0.001) }, "the made-up GIF is as meant: four frames with times of their own, 101 by 75")
+    check(tool.accepts == [.gif] && FileList.gather([count, shots.wide, Fixture.photo("still.png", width: 100, height: 80, kind: .png)], kinds: tool.accepts) == [count], "GIF to Video takes GIFs and nothing else")
+
+    let made = watch(tool, [count], ["loops": "1"])
+    if let file = made.outputs.first?.file {
+        let now = Reel.frames(file)
+        print("     four frames shown for \(delays): \(now.map(\.number)) at \(now.map(\.time)), \(playingTime(file)) s in all, \(videoSize(file)), \(inside(file).picture), note \"\(made.outputs[0].note)\"")
+        check(now.map(\.number) == [0, 1, 2, 3] && zip(now.map(\.time), [0, 0.1, 0.35, 0.85]).allSatisfy { near($0, $1, 0.001) }, "each frame goes up when the GIF shows it: at 0, 0.1, 0.35 and 0.85 seconds")
+        check(near(playingTime(file), 0.92, 0.005), "and the last stays up for its own time, 0.92 seconds in all")
+        check(size(file, is: 102, 76) && inside(file).picture == "avc1" && file.pathExtension == "mp4" && opening(file, 4, skip: 4) == "ftyp" && !hasSound(file), "it is an H.264 MP4, with its odd sides made even: 102 by 76")
+        if let source = CGImageSourceCreateWithURL(count as CFURL, nil) {
+            let gaps = [(1, 0.2), (2, 0.6)].map { apart(dots(CGImageSourceCreateImageAtIndex(source, $0.0, nil)), look(file, at: $0.1)) }
+            let own = colour(look(file, at: 0.6), x: 12, y: 3), meant = colour(dots(CGImageSourceCreateImageAtIndex(source, 2, nil)), x: 12, y: 3)
+            print("     frames differ from the GIF's by \(gaps); its blue is \(meant), the video's \(own)")
+            check(gaps.allSatisfy { $0 < 3 } && abs(own.red - meant.red) < 8 && abs(own.green - meant.green) < 8 && abs(own.blue - meant.blue) < 8, "the video has the GIF's own colours")
+        }
+        check(made.outputs[0].note == "4 frames, 0:00.92 long" && made.left == ["count.mp4"] && made.reports.last == 1, "the note says how many frames and how long, and nothing else is left in the folder")
+    } else {
+        check(false, "GIF to Video: \(made.outputs.first?.note ?? "")")
+    }
+    let thrice = run(tool, [count], ["loops": "3"]).first
+    let rounds = thrice?.file.map { Reel.frames($0) } ?? []
+    check(rounds.map(\.number) == [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3] && near(rounds.last?.time ?? 0, 0.92 * 2 + 0.85, 0.001) && thrice?.file.map { near(playingTime($0), 2.76, 0.005) } == true && thrice?.note == "12 frames, 0:02.76 long", "played three times it has the frames three times over and lasts 2.76 seconds")
+    check(tool.options[0].start == "1" && run(tool, [count]).first?.file.map { near(playingTime($0), 0.92, 0.005) } == true && run(tool, [count], ["loops": "99"]).first?.file.map { near(playingTime($0), 9.2, 0.01) } == true, "left alone it plays once, and never more than ten times")
+
+    let holed = Loop.make("holed.gif", delays: [0.2, 0.2], width: 120, height: 80, clear: true)
+    let through = CGImageSourceCreateWithURL(holed as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+    let onWhite = run(tool, [holed]).first?.file
+    let corner = colour(onWhite.map { look($0, at: 0.1) } ?? [], x: 22, y: 1)
+    print("     a see-through corner (alpha \(through.map { "\($0.alphaInfo.rawValue)" } ?? "?")) comes out \(corner)")
+    check(through.map { $0.alphaInfo != .none && $0.alphaInfo != .noneSkipLast && $0.alphaInfo != .noneSkipFirst } == true && corner.red > 235 && corner.green > 235 && corner.blue > 235, "see-through parts of a GIF go on white")
+    check(onWhite.map { Reel.numbers($0) } == [0, 1] && size(onWhite, is: 120, 80), "and the rest of the picture is as it was")
+
+    // A GIF as they are often stored: later frames hold only the part that changed.
+    let patched = Loop.patched("patched.gif")
+    let laid = run(tool, [patched]).first
+    let first = laid?.file.map { look($0, at: 0.1) } ?? [], second = laid?.file.map { look($0, at: 0.35) } ?? []
+    print("     a hand-made GIF of \(animation(patched).count) frames: \(laid?.note ?? ""); first frame \(colour(first, x: 15, y: 12)) in the middle, second \(colour(second, x: 15, y: 12)) there and \(colour(second, x: 3, y: 3)) at the edge")
+    check(laid?.failed == false && colour(first, x: 15, y: 12).red > 200 && colour(first, x: 15, y: 12).blue < 60, "a GIF whose second frame is only a patch: the first frame is all red")
+    check(colour(second, x: 15, y: 12).blue > 200 && colour(second, x: 15, y: 12).red < 60 && colour(second, x: 3, y: 3).red > 200 && colour(second, x: 3, y: 3).blue < 60 && laid?.file.map { near(playingTime($0), 0.5, 0.005) } == true, "and the second is the blue patch laid over the red, not the patch alone")
+
+    let quick = Loop.make("quick.gif", delays: [0, 0.01, 0.02, 0.03])
+    let paced = run(tool, [quick]).first?.file.map { Reel.frames($0).map(\.time) } ?? []
+    print("     a GIF that asks for \(animation(quick).delays) seconds a frame: frames at \(paced)")
+    check(zip(paced, [0, 0.1, 0.2, 0.22]).allSatisfy { near($0, $1, 0.001) } && paced.count == 4, "frames that ask for no time at all are given a tenth of a second, as browsers give them")
+    let single = run(tool, [Loop.make("single.gif", delays: [0.3])], ["loops": "2"]).first
+    check(single?.file.map { near(playingTime($0), 2, 0.005) && Reel.numbers($0) == [0, 0] } == true, "a GIF that does not move is shown for a second each time round")
+
+    if let gif = run(VideoToGIF(), [shots.wide], ["fps": "10", "width": "320"]).first?.file {
+        let back = run(tool, [gif]).first?.file
+        let times = back.map { Reel.frames($0).map(\.time) } ?? []
+        let gap = back.map { apart(look($0, at: 1.05), look(shots.wide, at: 1)) } ?? 255
+        print("     a video made into a GIF and back: \(times.count) frames, \(back.map { playingTime($0) } ?? 0) s, differs from the first video by \(gap)")
+        check(times.count == 20 && zip(times, 0...).allSatisfy { near($0, Double($1) / 10, 0.001) } && back.map { near(playingTime($0), 2, 0.005) } == true && size(back, is: 320, 180) && gap < 12, "a GIF made by Video to GIF comes back as a video of the same length that looks the same")
+    }
+    let fake = Fixture.text("fake.gif", "GIF89a but not really")
+    let bad = run(tool, [fake, count])
+    check(bad.count == 2 && bad[0].failed && bad[0].note == "This is not a GIF that can be opened." && !bad[1].failed, "a file that is not a GIF fails with a plain reason and the rest carry on")
+    let before = try? Data(contentsOf: count)
+    let big = Loop.make("big.gif", delays: [Double](repeating: 0.05, count: 80), width: 320, height: 180)
+    let halted = watch(tool, [big], ["loops": "5"], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty, "stopped part way, it leaves no half-made file")
+
+    let dozen = (0..<12).map { Loop.make("round-\($0).gif", delays: [Double](repeating: 0.04 + Double($0) / 100, count: 5 + $0), width: 100 + $0 * 3, height: 60) }
+    let together = run(tool, dozen, ["loops": "2"]), alone = dozen.map { run(tool, [$0], ["loops": "2"]).first }
+    let same = together.count == 12 && zip(together, alone).enumerated().allSatisfy { index, made in
+        guard let both = made.0.file, let one = made.1?.file else { return false }
+        let frames = Reel.frames(both)
+        return frames.map(\.number) == Reel.span(0, 5 + index) + Reel.span(0, 5 + index) && frames.map(\.time) == Reel.frames(one).map(\.time)
+            && near(playingTime(both), Double(2 * (5 + index)) * (0.04 + Double(index) / 100), 0.005) && videoSize(both) == videoSize(one)
+    }
+    check(same, "a dozen GIFs done at once come out as each does alone")
+    check((try? Data(contentsOf: count)) == before && before != nil, "the GIF it was given is unchanged")
+}
+
+private func checkTrimAudio() {
+    let tool = TrimAudio()
+    let wave = steps("steps.wav"), packed = steps("steps.m4a"), old = steps("steps.aiff"), exact = steps("lossless.m4a", lossless: true)
+    let whole = samples(wave)
+    let before = [wave, packed, old, exact].map { try? Data(contentsOf: $0) }
+    check(whole.count == 4 * 44100 * 2 && inside(exact).sound == "alac" && near(tone(wave, from: 2.1, to: 2.9).pitch, 800, 5), "the made-up sounds are as meant: four notes of a second each, one file an M4A that loses nothing")
+
+    let made = watch(tool, [wave], ["from": "1", "to": "2.5"])
+    if let file = made.outputs.first?.file {
+        let now = inside(file), kept = samples(file)
+        print("     WAV from 1 to 2.5: \(kept.count / 2) samples, \(playingTime(file)) s, \(now.sound) \(now.depth) bits, note \"\(made.outputs[0].note)\"")
+        check(file.pathExtension == "wav" && opening(file) == "RIFF" && now.sound == "lpcm" && now.depth == 16 && now.channels == 2 && now.rate == 44100, "Trim Audio keeps a WAV a WAV, with the same bits, channels and rate")
+        check(kept == Array(whole[(44100 * 2)..<(110_250 * 2)]), "from 1 to 2.5 seconds it holds exactly the samples from there to there: cut on the very sample, nothing changed")
+        check(made.outputs[0].note == "0:01.5 long" && made.left == ["steps.wav"] && made.reports.last == 1, "the note says the new length, and nothing else is left in the folder")
+    } else {
+        check(false, "Trim Audio: \(made.outputs.first?.note ?? "")")
+    }
+    let head = run(tool, [wave], ["to": "0:01"]).first?.file, tail = run(tool, [wave], ["from": "3s"]).first?.file
+    check(head.map { samples($0) == Array(whole[..<(44100 * 2)]) } == true && tail.map { samples($0) == Array(whole[(3 * 44100 * 2)...]) } == true, "an empty start means the start, and an empty end the end")
+    let aged = run(tool, [old], ["from": "1", "to": "2.5"]).first?.file
+    check(aged.map { $0.pathExtension == "aiff" && opening($0, 4, skip: 8) == "AIFF" && samples($0) == Array(whole[(44100 * 2)..<(110_250 * 2)]) } == true, "an AIFF stays an AIFF, cut as exactly")
+    if ConvertAudio.writesFLAC, let flac = run(ConvertAudio(), [wave], ["format": "flac"]).first?.file {
+        let cut = run(tool, [flac], ["from": "1", "to": "2.5"]).first?.file
+        check(cut.map { $0.pathExtension == "flac" && opening($0) == "fLaC" && samples($0) == Array(whole[(44100 * 2)..<(110_250 * 2)]) } == true, "a FLAC stays a FLAC, cut as exactly")
+    }
+    let fine = Fixture.folder.appendingPathComponent("deep.wav")
+    do {
+        let file = try AVAudioFile(forWriting: fine, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 22050, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+        ])
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44100)!
+        buffer.frameLength = 44100
+        for index in 0..<44100 { buffer.floatChannelData![0][index] = Float(sin(Double(index) * 2 * .pi * 330 / 22050) * 0.4) }
+        try file.write(from: buffer)
+    } catch {
+        print("     could not make deep.wav: \(error.localizedDescription)")
+    }
+    let deep = run(tool, [fine], ["from": "0.5", "to": "1.5"]).first?.file
+    check(deep.map { inside($0).depth == 24 && inside($0).channels == 1 && inside($0).rate == 22050 && near(playingTime($0), 1, 0.0001) && near(tone($0).pitch, 330, 5) } == true, "24 bits, one channel and 22,050 a second stay so")
+
+    let pressed = watch(tool, [packed], ["from": "1", "to": "3"])
+    let squeezed = pressed.outputs.first?.file
+    let notes = squeezed.map { [tone($0, from: 0.05, to: 0.95).pitch, tone($0, from: 1.05, to: 1.95).pitch] } ?? []
+    print("     M4A from 1 to 3: \(squeezed.map { playingTime($0) } ?? 0) s, \(squeezed.map { inside($0).sound } ?? ""), notes \(notes), \(Bytes.text(squeezed?.bytes ?? 0)) from \(Bytes.text(packed.bytes))")
+    check(squeezed.map { $0.pathExtension == "m4a" && inside($0).sound == "aac " && near(playingTime($0), 2, 0.005) && inside($0).channels == 2 } == true && pressed.left == ["steps.m4a"], "an M4A stays an M4A, as AAC, two seconds long, with nothing else left in the folder")
+    check(notes.count == 2 && near(notes[0], 600, 6) && near(notes[1], 800, 6), "holding the second and third notes")
+    // A steady note needs few bits at any setting, so the bits kept for each second are tried on a hiss.
+    let hiss = Fixture.folder.appendingPathComponent("rush.wav")
+    do {
+        let file = try AVAudioFile(forWriting: hiss, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+        ])
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 176_400)!
+        buffer.frameLength = 176_400
+        var seed: UInt64 = 0x2545F4914F6CDD1D
+        for channel in 0..<2 {
+            for index in 0..<176_400 {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+                buffer.floatChannelData![channel][index] = Float(seed % 2000) / 4000 - 0.25
+            }
+        }
+        try file.write(from: buffer)
+    } catch {
+        print("     could not make rush.wav: \(error.localizedDescription)")
+    }
+    let rates = ["128", "256"].map { bitrate -> Double in
+        guard let noisy = run(ConvertAudio(), [hiss], ["bitrate": bitrate]).first?.file, let cut = run(tool, [noisy], ["from": "1", "to": "3"]).first?.file else { return 0 }
+        return Double(cut.bytes) * 8 / 2 / 1000
+    }
+    print("     two seconds cut from a hiss stored at 128 and at 256 kilobits a second take \(rates.map { Int($0) }) kilobits a second")
+    check(abs(rates[0] - 128) < 128 * 0.2 && abs(rates[1] - 256) < 256 * 0.2, "it is given about the bits for each second that it had")
+    let pure = run(tool, [exact], ["from": "1", "to": "2.5"]).first?.file
+    check(pure.map { $0.pathExtension == "m4a" && inside($0).sound == "alac" && samples($0) == Array(whole[(44100 * 2)..<(110_250 * 2)]) } == true, "an M4A that loses nothing still loses nothing, cut on the very sample")
+    // A song with a title, made from the sound of a video that has one.
+    let song = Fixture.folder.appendingPathComponent("song.m4a")
+    try? FileManager.default.removeItem(at: song)
+    if let export = AVAssetExportSession(asset: AVURLAsset(url: Clip.make("named.mov", seconds: 2, busy: false, title: "Check Song")), presetName: AVAssetExportPresetAppleM4A) {
+        export.outputURL = song
+        export.outputFileType = .m4a
+        let done = DispatchSemaphore(value: 0)
+        export.exportAsynchronously { done.signal() }
+        done.wait()
+    }
+    let sung = run(tool, [song], ["from": "0.5", "to": "1.5"]).first?.file
+    print("     a song called \"\(inside(song).title)\", cut: \"\(sung.map { inside($0).title } ?? "")\", \(sung.map { playingTime($0) } ?? 0) s")
+    check(inside(song).title == "Check Song" && sung.map { inside($0).title == "Check Song" && near(playingTime($0), 1, 0.005) && near(tone($0).pitch, 440, 6) } == true, "an M4A keeps its title")
+    let quiet = Fixture.folder.appendingPathComponent("hush.mp3")
+    try? Data((0..<100).flatMap { _ in [0xFF, 0xFB, 0x90, 0x00] + [UInt8](repeating: 0, count: 413) }).write(to: quiet)
+    let other = run(tool, [quiet], ["from": "0.5", "to": "1.5"]).first
+    print("     an MP3 of \(playingTime(quiet)) s, from 0.5 to 1.5: \(other?.file?.lastPathComponent ?? other?.note ?? ""), \(other?.file.map { playingTime($0) } ?? 0) s")
+    check(other?.file.map { $0.pathExtension == "m4a" && inside($0).sound == "aac " && near(playingTime($0), 1, 0.005) } == true, "an MP3, which macOS cannot write, becomes an M4A")
+
+    // Fades: half a second at each cut.
+    let hard = run(tool, [wave], ["from": "1", "to": "3"]).first?.file, soft = run(tool, [wave], ["from": "1", "to": "3", "fade": "yes"]).first?.file
+    let rise = [(0.0, 0.05), (0.2, 0.3), (0.45, 0.5), (0.6, 1.4), (1.5, 1.55), (1.7, 1.8), (1.95, 2.0)].map { loud(soft, from: $0.0, to: $0.1) }
+    print("     with a fade the sound is \(rise.map { String(format: "%.3f", $0) }) at the start, a quarter second in, at half a second, in the middle, and likewise at the end; without, \(String(format: "%.3f", loud(hard, from: 0, to: 0.05))) at the start")
+    check(near(loud(hard, from: 0, to: 0.05), 0.28, 0.02) && near(loud(hard, from: 1.95, to: 2), 0.28, 0.02), "without a fade the sound is at full strength from its first moment to its last")
+    check(rise[0] < 0.03 && rise[1] > 0.1 && rise[1] < 0.2 && rise[2] > 0.24 && near(rise[3], 0.28, 0.01), "with one it comes up over half a second")
+    check(near(rise[4], 0.28, 0.02) && rise[5] > 0.1 && rise[5] < 0.2 && rise[6] < 0.03 && soft.map { samples($0).count } == 2 * 44100 * 2, "and dies away over the last half second, the length unchanged")
+    let ends = run(tool, [wave], ["to": "2", "fade": "yes"]).first?.file, starts = run(tool, [wave], ["from": "2", "fade": "yes"]).first?.file
+    check(near(loud(ends, from: 0, to: 0.05), 0.28, 0.02) && loud(ends, from: 1.95, to: 2) < 0.03 && loud(starts, from: 0, to: 0.05) < 0.03 && near(loud(starts, from: 1.95, to: 2), 0.28, 0.02), "only a cut end is faded: the sound's own start and end are left alone")
+    let brief = run(tool, [wave], ["from": "1", "to": "1.4", "fade": "yes"]).first?.file
+    check(near(loud(brief, from: 0.15, to: 0.25), 0.28, 0.02) && loud(brief, from: 0, to: 0.02) < 0.05 && loud(brief, from: 0.38, to: 0.4) < 0.05, "a very short piece gets shorter fades, so that some of it is at full strength")
+    let faded = run(tool, [packed], ["from": "1", "to": "3", "fade": "yes"]).first?.file
+    check(loud(faded, from: 0, to: 0.05) < 0.04 && near(loud(faded, from: 0.6, to: 1.4), 0.28, 0.02) && loud(faded, from: 1.95, to: 2) < 0.04, "an M4A fades too")
+
+    let all = run(tool, [wave], ["from": "0", "to": "1h"]).first
+    check(all?.note == "Nothing to trim" && all?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: wave)), "times that keep everything give a copy, with the note \"Nothing to trim\"")
+    let wants: [([String: String], String)] = [
+        (["to": "later"], "\"later\" is not a time. Write it like 1:30 or 90."), ([:], "Type where to start, where to end, or both."),
+        (["from": "3", "to": "2"], "The end has to come after the start."), (["from": "1:00"], "This sound is only 0:04 long, so it cannot start at 1:00."),
+    ]
+    let said = wants.map { run(tool, [wave], $0.0).first }
+    check(zip(said, wants).allSatisfy { $0?.failed == true && $0?.note == $1.1 }, "times that make no sense fail plainly")
+    if !zip(said, wants).allSatisfy({ $0?.failed == true && $0?.note == $1.1 }) { print("     said: \(said.map { $0?.note ?? "" })") }
+    let noise = Fixture.text("not-a-sound.wav", "hello")
+    let mixed = run(tool, [noise, wave], ["to": "1"])
+    check(mixed.count == 2 && mixed[0].failed && mixed[0].note == "This is not a sound file that this Mac can open." && !mixed[1].failed, "a file that is not sound fails with a plain reason and the rest carry on")
+    let hour = Fixture.audio("minutes.wav", seconds: 120), hours = Fixture.audio("minutes.m4a", seconds: 120)
+    let halted = watch(tool, [hour], ["from": "1"], stopAt: 0.3), stopped = watch(tool, [hours], ["from": "1"], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty && stopped.stopped && stopped.left.isEmpty, "stopped part way, it leaves no half-made file, WAV or M4A")
+
+    let dozen = (0..<12).map { steps("cut-\($0).\(["wav", "aiff", "m4a"][$0 % 3])", seconds: 2 + Double($0) / 4) }
+    let settings = ["from": "0.5", "to": "1.75", "fade": "yes"]
+    let together = run(tool, dozen, settings), alone = dozen.map { run(tool, [$0], settings).first }
+    let same = together.count == 12 && zip(zip(together, alone), dozen).allSatisfy { made, original in
+        guard let both = made.0.file, let one = made.1?.file else { return false }
+        return both.pathExtension == original.pathExtension && near(playingTime(both), 1.25, 0.005) && samples(both) == samples(one) && !samples(both).isEmpty
+    }
+    check(same, "a dozen sounds trimmed at once come out as each does alone")
+    check(zip([wave, packed, old, exact], before).allSatisfy { (try? Data(contentsOf: $0)) == $1 && $1 != nil }, "the sounds it was given are unchanged")
+}
+
+private func checkTranscribe(_ shots: Shots) {
+    let tool = Transcribe()
+
+    // From timed words to text and to subtitles. These need no speech to be recognised.
+    func words(_ text: String, from start: Double = 0, each: Double = 0.3) -> [Spoken] {
+        text.split(separator: " ").enumerated().map { Spoken(text: String($1), start: start + Double($0) * each, end: start + Double($0) * each + each - 0.05) }
+    }
+    let talk = words("Hello there. This is a test.") + words("After a pause it goes on.", from: 5)
+    check(Script.text(talk) == "Hello there. This is a test.\n\nAfter a pause it goes on.", "timed words become plain text, with a new paragraph after a long silence")
+    check(Script.text(words("One two three")) == "One two three" && Script.text([]) == "", "and no paragraphs where there is none")
+    let joined = [Spoken(text: "こんにちは", start: 0, end: 0.5, spaced: false), Spoken(text: "世界", start: 0.5, end: 1, spaced: false)]
+    check(Script.text(joined) == "こんにちは世界", "languages written without spaces get none")
+
+    let story = words("The quick brown fox jumps over the lazy dog.") + words("It sleeps.", from: 3.5)
+        + words("After a long pause, the second sentence begins, and it carries on for quite a while, so that it is too long to fit on a single line of subtitles.", from: 6)
+    let lines = Script.lines(story)
+    print("     subtitles:\n" + lines.map { "       \(Script.stamp($0.start)) --> \(Script.stamp($0.end))  \($0.text.replacingOccurrences(of: "\n", with: " / "))" }.joined(separator: "\n"))
+    check(lines.first?.text == "The quick brown fox\njumps over the lazy dog." && lines.first?.start == 0 && near(lines.first?.end ?? 0, 2.85, 0.001), "a subtitle goes up with its first word and comes down a moment after its last")
+    check(lines.count >= 2 && lines[1].text == "It sleeps." && near(lines[1].start, 3.5, 0.001) && near(lines[1].end, 4.5, 0.001), "a short one stays up for a second")
+    let close = Script.lines(words("This sentence is followed at once by another one. And here it is, right behind."))
+    check(close.count == 2 && close[0].end < close[1].start && close[0].end > close[1].start - 0.1, "one that is followed at once comes down just before the next goes up")
+    let rows = lines.flatMap { $0.text.components(separatedBy: "\n") }
+    check(lines.allSatisfy { $0.text.components(separatedBy: "\n").count <= 2 } && rows.allSatisfy { $0.count <= Script.row && !$0.hasPrefix(" ") && !$0.hasSuffix(" ") }, "no subtitle has more than two rows, and no row more than \(Script.row) letters")
+    check(lines.allSatisfy { $0.end - $0.start <= Script.longest + 0.3 && $0.end > $0.start } && zip(lines, lines.dropFirst()).allSatisfy { $0.end <= $1.start }, "none stays up longer than \(Int(Script.longest)) seconds, and none overlaps the next")
+    check(lines.map(\.text).joined(separator: " ").replacingOccurrences(of: "\n", with: " ") == story.map(\.text).joined(separator: " "), "every word is in one of them, in order")
+    let long = lines.filter { $0.start >= 6 }
+    check(long.count >= 2 && long.dropLast().allSatisfy { $0.text.hasSuffix(",") } && long[0].text.contains("\n"), "a sentence too long for one subtitle is broken at its commas, and a long subtitle into two rows")
+    let breathless = Script.lines(words("word " + [String](repeating: "and another", count: 30).joined(separator: " "), each: 0.2))
+    check(breathless.count > 3 && breathless.allSatisfy { $0.text.components(separatedBy: "\n").allSatisfy { $0.count <= Script.row } && $0.end - $0.start <= Script.longest + 0.3 }, "speech with no stops or commas at all is still broken to fit")
+    check(Script.rows("A short line.") == "A short line." && Script.rows("The first half of this one is here, and the second half is over there.") == "The first half of this one is here,\nand the second half is over there.", "a row is split after a comma where that is nearly even")
+    check(Script.stamp(3723.5) == "01:02:03,500" && Script.stamp(0) == "00:00:00,000" && Script.stamp(59.9996) == "00:01:00,000", "times are written the way subtitle files write them")
+    let file = Script.srt([Script.Line(start: 0, end: 1.5, text: "One."), Script.Line(start: 2, end: 3, text: "Two,\nthree.")])
+    check(file == "1\n00:00:00,000 --> 00:00:01,500\nOne.\n\n2\n00:00:02,000 --> 00:00:03,000\nTwo,\nthree.\n", "and the file is laid out as an .srt is")
+
+    let offered = Transcribe.languages(mac: Locale(identifier: "fr_FR")), home = Transcribe.languages(mac: Locale(identifier: "en_US")), far = Transcribe.languages(mac: Locale(identifier: "nl_NL"))
+    print("     on a French Mac: \(offered.prefix(3).map { "\($0.0) \($0.1)" }) and so on")
+    check(offered.first?.0 == "fr-FR" && offered.first?.1 == "français (France)" && offered.count == 10 && Set(offered.map(\.0)).count == 10 && home.first?.0 == "en-US" && home.count == 10 && far.first?.0 == "nl-NL" && far.count == 11, "the Mac's own language is offered first, then a handful of common ones, none twice")
+    if case .pick(let choices) = tool.options[1].kind {
+        check(choices.first?.0 == tool.options[1].start && choices.count >= 10 && tool.options[0].start == "text", "the language starts as the Mac's own, and the result as text")
+    }
+
+    // Real speech, made by the Mac's own voice.
+    guard let speech = spoken("speech.aiff", "The quick brown fox jumps over the lazy dog. [[slnc 2500]] After a long pause, the second sentence begins, and it carries on for quite a while, so that it is too long to fit on a single line of subtitles.") else {
+        print("     NOT CHECKED: the Mac's voice could not be recorded, so no speech was recognised")
+        return
+    }
+    let before = try? Data(contentsOf: speech)
+    let made = watch(tool, [speech], ["language": "en-US"])
+    if let problem = made.outputs.first, problem.failed, problem.note.contains("has not yet got") || problem.note.contains("needs macOS") || problem.note.contains("not allowed") {
+        print("     NOT CHECKED: speech cannot be recognised here: \(problem.note)")
+        return
+    }
+    let text = made.outputs.first?.file.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    print("     heard: \(text.replacingOccurrences(of: "\n", with: " / "))")
+    check(made.outputs.first?.file?.pathExtension == "txt" && bare(text).contains("the quick brown fox jumps over the lazy dog") && bare(text).contains("after a long pause the second sentence begins"), "Transcribe writes out what was said, on this Mac")
+    check(text.components(separatedBy: "\n\n").count == 2 && text.hasSuffix("\n") && bare(text.components(separatedBy: "\n\n")[0]).hasSuffix("lazy dog"), "the long silence starts a new paragraph")
+    let count = bare(text).split(separator: " ").count
+    check(made.outputs.first?.note == "\(count) words" && count >= 35 && made.outputs.first?.text == text && made.left == ["speech.txt"] && made.reports.last == 1, "the note counts the words, the text can be copied, and nothing else is left in the folder")
+
+    let titles = run(tool, [speech], ["as": "subtitles", "language": "en-US"]).first
+    let srt = titles?.file.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    let shown = cues(srt)
+    print("     as subtitles:\n" + shown.map { "       \($0.number): \(Script.stamp($0.start)) --> \(Script.stamp($0.end))  \($0.rows.joined(separator: " / "))" }.joined(separator: "\n"))
+    check(titles?.file?.pathExtension == "srt" && shown.count >= 3 && shown.map(\.number) == Array(1...max(shown.count, 1)) && titles?.note == "\(shown.count) lines", "as subtitles it makes an .srt file of numbered lines")
+    check(bare(shown.flatMap(\.rows).joined(separator: " ")) == bare(text), "holding the same words")
+    check(shown.allSatisfy { $0.rows.count <= 2 && $0.rows.allSatisfy { $0.count <= Script.row } && $0.end > $0.start && $0.end - $0.start <= Script.longest + 0.3 } && zip(shown, shown.dropFirst()).allSatisfy { $0.end <= $1.start }, "in rows that fit, each up for a sensible time, none over another")
+    // The voice stops for two and a half seconds after the first sentence. The sound itself says when.
+    let length = playingTime(speech)
+    let hush = stride(from: 0.5, to: length - 0.5, by: 0.05).filter { loud(speech, from: $0, to: $0 + 0.05) < 0.002 }
+    if let silent = hush.first, let resumes = hush.last(where: { $0 < silent + 3 }).map({ $0 + 0.05 }), shown.count >= 2 {
+        print("     the voice is silent from \(String(format: "%.2f", silent)) to \(String(format: "%.2f", resumes)) of \(String(format: "%.2f", length)) seconds; the first subtitle comes down at \(shown[0].end) and the second goes up at \(shown[1].start)")
+        check(shown[0].start < 0.4 && shown[0].end > silent - 0.3 && shown[0].end < silent + 1 && near(shown[1].start, resumes, 0.35) && (shown.last?.end ?? 0) < length + 0.5, "the subtitles go up and come down when the words are really spoken")
+    } else {
+        check(false, "the silence in the spoken file could not be found")
+    }
+
+    // Speech in a video, and in other kinds of sound file.
+    if let film = try? Movie.open(shots.reel), let sound = try? Soundtrack.open(speech, unreadable: "", silent: "") {
+        let both = AVMutableComposition()
+        let picture = both.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        let voice = both.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        try? picture?.insertTimeRange(film.range, of: film.picture, at: .zero)
+        try? voice?.insertTimeRange(sound.range, of: sound.track, at: .zero)
+        let talkie = Fixture.folder.appendingPathComponent("talkie.mov")
+        try? Rewrap.save(both, to: talkie, as: .mov, Job(inputs: [], settings: Settings(), folder: Fixture.folder))
+        let heard = run(tool, [talkie], ["language": "en-US"]).first
+        check(videoSize(talkie) == CGSize(width: 320, height: 180) && heard?.file?.lastPathComponent == "talkie.txt" && heard?.text == text, "the speech in a video is written out the same")
+    }
+    let packed = run(ConvertAudio(), [speech]).first?.file
+    check(packed.flatMap { run(tool, [$0], ["language": "en-US"]).first?.text }.map { bare($0) } == bare(text), "and so is the same speech as an M4A")
+    let british = run(tool, [speech], ["language": "en-GB"]).first
+    check(british?.failed == true ? british?.note.contains("English (United Kingdom)") == true : bare(british?.text ?? "").contains("quick brown fox"), "another kind of English can be asked for")
+
+    // What cannot be done fails plainly.
+    let welsh = run(tool, [speech], ["language": "cy-GB"]).first
+    check(welsh?.failed == true && welsh?.note == "This Mac cannot write out speech in Welsh (United Kingdom).", "a language that cannot be done on this Mac fails plainly: \(welsh?.note ?? "")")
+    let french = run(tool, [speech], ["language": "fr-FR"]).first
+    print("     asked for French: \(french?.failed == true ? french!.note : "this Mac has French, and heard \"\(french?.text ?? "")\"")")
+    check(french?.failed == false || french?.note == "This Mac has not yet got what it needs to understand French (France), so its speech cannot be written out here.", "one this Mac has not got the means for yet says so, and fetches nothing")
+    let tone = run(tool, [Fixture.audio("hum.wav", seconds: 3)], ["language": "en-US"]).first
+    check(tone?.failed == true && tone?.note == "No speech in English (United States) could be made out in this file.", "a sound with no speech in it fails plainly")
+    let none = run(tool, [shots.mute, shots.wrong, speech], ["language": "en-US"])
+    check(none.count == 3 && none[0].note == "This file has no sound." && none[1].note == "This is not a sound or video file that this Mac can open." && none[0].failed && none[1].failed && !none[2].failed, "a video with no sound and a file that is neither fail plainly, and the rest carry on")
+
+    let sentence = "Sentence number one of the long recording goes on for a little while, so that there is plenty to listen to. "
+    if let lecture = spoken("lecture.aiff", String(repeating: sentence, count: 20)) {
+        let began = Date()
+        let whole = run(tool, [lecture], ["language": "en-US"]).first
+        let took = Date().timeIntervalSince(began)
+        print("     \(Int(playingTime(lecture))) seconds of speech written out in \(String(format: "%.1f", took)) seconds: \(whole?.note ?? "")")
+        check(bare(whole?.text ?? "").components(separatedBy: "plenty to listen to").count == 21, "a longer recording is written out to the end")
+        let halted = watch(tool, [lecture], ["language": "en-US"], stopAt: 0.3)
+        check(halted.stopped && halted.left.isEmpty, "stopped part way, it leaves no half-made file")
+    }
+
+    let colours = ["red", "orange", "yellow", "green", "blue", "purple", "pink", "brown", "black", "white", "silver", "golden"]
+    let dozen = colours.compactMap { spoken("say-\($0).aiff", "My favourite colour is \($0), and that is all I have to say about it.") }
+    let together = run(tool, dozen, ["language": "en-US"]), alone = dozen.map { run(tool, [$0], ["language": "en-US"]).first }
+    let same = dozen.count == 12 && together.count == 12 && zip(zip(together, alone), colours).allSatisfy { made, colour in
+        made.0.text != nil && made.0.text == made.1?.text && bare(made.0.text ?? "").contains(colour) && bare(made.0.text ?? "").contains("all i have to say about it")
+    }
+    check(same, "a dozen recordings written out at once come out as each does alone")
+    if !same { print("     together: \(together.map { $0.text ?? $0.note })\n     alone: \(alone.map { $0?.text ?? $0?.note ?? "" })") }
+    check((try? Data(contentsOf: speech)) == before && before != nil, "the recording it was given is unchanged")
 }

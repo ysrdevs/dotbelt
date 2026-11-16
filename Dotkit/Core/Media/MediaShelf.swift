@@ -6,11 +6,18 @@ enum MediaShelf {
     static let tools: [Tool] = [
         CompressVideo(),
         ConvertVideo(),
+        TrimVideo(),
         VideoToGIF(),
+        CropVideo(),
+        RotateVideo(),
         MergeVideos(),
         MuteVideo(),
         ExtractAudio(),
+        Transcribe(),
         ChangeSpeed(),
+        VideoFrames(),
+        GIFToVideo(),
         ConvertAudio(),
+        TrimAudio(),
     ]
 }
