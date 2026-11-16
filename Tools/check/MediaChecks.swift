@@ -834,6 +834,7 @@ func checkMedia() {
     check(originals.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 && $0.1 != nil }, "every video the tools were given is still there, unchanged")
 
     checkMoreMedia()
+    checkInfoSoundAndSubtitles()
 }
 
 /// Every sample of a sound file as 16-bit numbers, for telling whether two files hold the same sound.
@@ -2021,4 +2022,812 @@ private func checkTranscribe(_ shots: Shots) {
     check(same, "a dozen recordings written out at once come out as each does alone")
     if !same { print("     together: \(together.map { $0.text ?? $0.note })\n     alone: \(alone.map { $0?.text ?? $0?.note ?? "" })") }
     check((try? Data(contentsOf: speech)) == before && before != nil, "the recording it was given is unchanged")
+}
+
+// MARK: Media Info, Replace Audio and Burn In Subtitles
+
+import Vision
+
+func checkInfoSoundAndSubtitles() {
+    checkMediaInfo()
+    checkReplaceAudio()
+    checkBurnSubtitles()
+}
+
+/// The sound of a file as one channel of samples, 44,100 to the second.
+private func heard(_ url: URL?) -> [Float] {
+    guard let url else { return [] }
+    let asset = AVURLAsset(url: url)
+    guard let tracks = try? Wait.on({ try await asset.loadTracks(withMediaType: .audio) }), !tracks.isEmpty,
+          let reader = try? AVAssetReader(asset: asset)
+    else { return [] }
+    let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32,
+        AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+    ])
+    reader.add(output)
+    reader.startReading()
+    var samples: [Float] = []
+    while let piece = output.copyNextSampleBuffer(), let block = CMSampleBufferGetDataBuffer(piece) {
+        let length = CMBlockBufferGetDataLength(block)
+        var part = [Float](repeating: 0, count: length / 4)
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: &part)
+        samples += part
+    }
+    return samples
+}
+
+/// How strong one note is in a sound between two moments: the size of its wave, whatever else is
+/// playing. 0 where there is no sound at all.
+private func note(_ samples: [Float], _ pitch: Double, from: Double, to: Double) -> Double {
+    let first = min(Int(from * 44100), samples.count), last = min(Int(to * 44100), samples.count)
+    guard last - first > 1000 else { return 0 }
+    var along = 0.0, across = 0.0
+    for index in first..<last {
+        let angle = 2 * Double.pi * pitch * Double(index) / 44100
+        along += Double(samples[index]) * sin(angle)
+        across += Double(samples[index]) * cos(angle)
+    }
+    return 2 * (along * along + across * across).squareRoot() / Double(last - first)
+}
+
+/// Every byte of a video's picture as it lies in the file, frame after frame, not decoded.
+private func pictureData(_ url: URL?) -> Data {
+    guard let url else { return Data() }
+    let asset = AVURLAsset(url: url)
+    guard let track = try? Wait.on({ try await asset.loadTracks(withMediaType: .video).first }), let reader = try? AVAssetReader(asset: asset) else {
+        return Data()
+    }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(output)
+    reader.startReading()
+    var all = Data()
+    while let piece = output.copyNextSampleBuffer() {
+        guard let block = CMSampleBufferGetDataBuffer(piece) else { continue }
+        var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(block))
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: &bytes)
+        all.append(contentsOf: bytes)
+    }
+    return all
+}
+
+/// A sound file a second long that plays one note for its first half and another for its second.
+private func twoNotes(_ name: String, _ first: Double, _ second: Double, level: Double = 0.4) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100)!
+    buffer.frameLength = 44100
+    for index in 0..<44100 {
+        let value = Float(sin(Double(index) * 2 * .pi * (index < 22050 ? first : second) / 44100) * level)
+        buffer.floatChannelData![0][index] = value
+        buffer.floatChannelData![1][index] = value
+    }
+    let file = try? AVAudioFile(forWriting: url, settings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+    ])
+    try? file?.write(from: buffer)
+    return url
+}
+
+/// A film put together from the picture of one file and the sounds of others, each sound in its own
+/// language, with details of its own. Nothing is saved again.
+private func assembled(_ name: String, picture: URL, sounds: [(URL, String)], details: [(AVMetadataIdentifier, String)] = []) -> URL? {
+    guard let film = try? Movie.open(picture) else { return nil }
+    let whole = AVMutableComposition()
+    guard let shown = whole.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+          (try? shown.insertTimeRange(film.range, of: film.picture, at: .zero)) != nil
+    else { return nil }
+    shown.preferredTransform = film.turn
+    for (file, language) in sounds {
+        guard let sound = try? Soundtrack.open(file, unreadable: "", silent: ""),
+              let track = whole.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid),
+              (try? track.insertTimeRange(sound.range.intersection(film.range), of: sound.track, at: .zero)) != nil
+        else { return nil }
+        track.extendedLanguageTag = language
+    }
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    let items = details.map { identifier, value -> AVMetadataItem in
+        let item = AVMutableMetadataItem()
+        item.identifier = identifier
+        item.value = value as NSString
+        return item
+    }
+    try? Rewrap.save(whole, to: url, as: .mov, details: items, Job(inputs: [], settings: Settings(), folder: Fixture.folder))
+    return FileManager.default.fileExists(atPath: url.path) ? url : nil
+}
+
+/// A copy of a film with two more tracks beside its picture: subtitles in Spanish and a timecode.
+private func subtitled(_ name: String, from film: URL) -> URL? {
+    let asset = AVURLAsset(url: film)
+    guard let track = try? Wait.on({ try await asset.loadTracks(withMediaType: .video).first }),
+          let format = try? Wait.on({ try await track.load(.formatDescriptions).first }),
+          let reader = try? AVAssetReader(asset: asset)
+    else { return nil }
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mov) else { return nil }
+    let from = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(from)
+    let picture = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+
+    let white: [CFString: Any] = [
+        kCMTextFormatDescriptionColor_Red: 1.0, kCMTextFormatDescriptionColor_Green: 1.0, kCMTextFormatDescriptionColor_Blue: 1.0,
+        kCMTextFormatDescriptionColor_Alpha: 1.0,
+    ]
+    let about: [CFString: Any] = [
+        kCMTextFormatDescriptionExtension_DisplayFlags: 0,
+        kCMTextFormatDescriptionExtension_BackgroundColor: white,
+        kCMTextFormatDescriptionExtension_DefaultTextBox: [
+            kCMTextFormatDescriptionRect_Top: 0, kCMTextFormatDescriptionRect_Left: 0, kCMTextFormatDescriptionRect_Bottom: 60,
+            kCMTextFormatDescriptionRect_Right: 640,
+        ] as [CFString: Any],
+        kCMTextFormatDescriptionExtension_DefaultStyle: [
+            kCMTextFormatDescriptionStyle_StartChar: 0, kCMTextFormatDescriptionStyle_EndChar: 0, kCMTextFormatDescriptionStyle_Font: 1,
+            kCMTextFormatDescriptionStyle_FontFace: 0, kCMTextFormatDescriptionStyle_FontSize: 18,
+            kCMTextFormatDescriptionStyle_ForegroundColor: white,
+        ] as [CFString: Any],
+        kCMTextFormatDescriptionExtension_HorizontalJustification: 0, kCMTextFormatDescriptionExtension_VerticalJustification: 0,
+        kCMTextFormatDescriptionExtension_FontTable: ["1": "Helvetica"],
+    ]
+    var words: CMFormatDescription?, clock: CMTimeCodeFormatDescription?
+    CMFormatDescriptionCreate(
+        allocator: kCFAllocatorDefault, mediaType: kCMMediaType_Subtitle, mediaSubType: kCMTextFormatType_3GText,
+        extensions: about as CFDictionary, formatDescriptionOut: &words
+    )
+    CMTimeCodeFormatDescriptionCreate(
+        allocator: kCFAllocatorDefault, timeCodeFormatType: kCMTimeCodeFormatType_TimeCode32, frameDuration: CMTime(value: 1, timescale: 30),
+        frameQuanta: 30, flags: kCMTimeCodeFlag_24HourMax, extensions: nil, formatDescriptionOut: &clock
+    )
+    guard let words, let clock else { return nil }
+    let subtitles = AVAssetWriterInput(mediaType: .subtitle, outputSettings: nil, sourceFormatHint: words)
+    subtitles.languageCode = "spa"
+    let timecode = AVAssetWriterInput(mediaType: .timecode, outputSettings: nil, sourceFormatHint: clock)
+    guard writer.canAdd(picture), writer.canAdd(subtitles), writer.canAdd(timecode) else { return nil }
+    writer.add(picture)
+    writer.add(subtitles)
+    writer.add(timecode)
+    picture.addTrackAssociation(withTrackOf: timecode, type: AVAssetTrack.AssociationType.timecode.rawValue)
+    guard reader.startReading(), writer.startWriting() else { return nil }
+    writer.startSession(atSourceTime: .zero)
+
+    func piece(_ bytes: [UInt8], _ format: CMFormatDescription, at: Double, for long: Double) -> CMSampleBuffer? {
+        var block: CMBlockBuffer?, buffer: CMSampleBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes.count, blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil, offsetToData: 0, dataLength: bytes.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        )
+        guard let block else { return nil }
+        CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes.count)
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(seconds: long, preferredTimescale: 600), presentationTimeStamp: CMTime(seconds: at, preferredTimescale: 600),
+            decodeTimeStamp: .invalid
+        )
+        var size = bytes.count
+        CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &buffer
+        )
+        return buffer
+    }
+    /// A subtitle as such a track stores it: how many bytes of words, then the words.
+    func line(_ text: String) -> [UInt8] { [UInt8(text.utf8.count >> 8), UInt8(text.utf8.count & 255)] + Array(text.utf8) }
+    let length = playingTime(film)
+    var given = false, ended = false
+    let limit = Date().addingTimeInterval(30)
+    while !ended, Date() < limit {
+        var moved = false
+        if picture.isReadyForMoreMediaData {
+            moved = true
+            if let next = from.copyNextSampleBuffer() { picture.append(next) } else { ended = true }
+        }
+        if !given, subtitles.isReadyForMoreMediaData, timecode.isReadyForMoreMediaData {
+            moved = true
+            for (index, text) in ["Hola.", "Adiós."].enumerated() {
+                if let made = piece(line(text), words, at: Double(index) * length / 2, for: length / 2) { subtitles.append(made) }
+            }
+            if let made = piece([0, 0, 0, 0], clock, at: 0, for: length) { timecode.append(made) }
+            subtitles.markAsFinished()
+            timecode.markAsFinished()
+            given = true
+        }
+        if !moved { usleep(2000) }
+    }
+    picture.markAsFinished()
+    let done = DispatchSemaphore(value: 0)
+    writer.finishWriting { done.signal() }
+    done.wait()
+    return writer.status == .completed && given ? url : nil
+}
+
+func checkMediaInfo() {
+    section("Media Info")
+    let tool = MediaInfo()
+    let english = Locale(identifier: "en_GB"), greenwich = TimeZone(identifier: "UTC")!
+    func facts(_ url: URL?) -> MediaInfo.Facts? { url.flatMap { try? MediaInfo.read($0) } }
+
+    // A film of known make-up: H.264 at 1280 by 720, thirty frames a second, with a title and AAC sound in two channels.
+    let film = Clip.make("known.mov", seconds: 3, width: 1280, height: 720, title: "Check Film")
+    let before = try? Data(contentsOf: film)
+    let watched = watch(tool, [film])
+    let said = watched.outputs.first
+    print((said?.text ?? said?.note ?? "").split(separator: "\n", omittingEmptySubsequences: false).map { "     " + $0 }.joined(separator: "\n"))
+    check(watched.outputs.count == 1 && said?.failed == false && said?.file == nil && said?.source == film && watched.left.isEmpty,
+          "Media Info answers with text for each file, and makes no file")
+    check(said?.note == "H.264 · 1280 × 720 · 0:03", "the few words for the list say how the picture is stored, its size and its length: \(said?.note ?? "")")
+    if let known = facts(film), let picture = known.pictures.first, let sound = known.sounds.first {
+        let now = inside(film)
+        check(known.file.name == "known.mov" && known.file.kind == "QuickTime movie (MOV)" && near(known.file.seconds, 3, 0.01) && known.file.bytes == film.bytes,
+              "the file: its name, that it is a QuickTime movie, three seconds long, and its size to the byte")
+        check(known.file.bitsPerSecond == Int((Double(film.bytes) * 8 / known.file.seconds).rounded()) && known.file.details == ["title": "Check Film"],
+              "its overall bitrate is every bit of it shared over its length, and its title is read")
+        check(known.file.made.map { abs($0.timeIntervalSinceNow) < 600 } == true, "when it was made is read from the file: a moment ago")
+        check(known.pictures.count == 1 && picture.codec == "H.264" && picture.width == 1280 && picture.height == 720 && picture.shownWidth == 1280
+            && picture.shownHeight == 720 && picture.turned == "No" && picture.framesPerSecond == 30, "the picture: H.264, 1280 by 720 as stored and as shown, not turned, 30 frames a second")
+        check(["Baseline", "Main", "High"].contains { picture.profile == "\($0), level 3.1" }, "with its profile and level: \(picture.profile ?? "none")")
+        let real = Double(now.pictureBytes) * 8 / 3
+        check(abs(Double(picture.bitsPerSecond) - real) < real * 0.05 && !picture.hdr && picture.colour.hasPrefix("Standard") && picture.bitDepth == 8,
+              "its bitrate is that of the picture's own bytes, and it is plain, not HDR, with eight bits")
+        check(known.sounds.count == 1 && sound.codec == "AAC" && sound.sampleRate == 44100 && sound.channels == 2 && sound.bitDepth == nil && sound.language == nil
+            && abs(Double(sound.bitsPerSecond) - Double(now.soundBytes) * 8 / 3) < Double(now.soundBytes) * 8 / 3 * 0.1 && known.others.isEmpty,
+              "the sound: AAC, 44,100 samples a second, two channels, its own bitrate, no language given")
+
+        // The text, lined up.
+        let text = MediaInfo.text(known, mac: english, zone: greenwich)
+        let rows = text.components(separatedBy: "\n")
+        let parts = text.components(separatedBy: "\n\n").map { $0.components(separatedBy: "\n") }
+        check(parts.map { $0[0] } == ["known.mov", "Picture", "Sound"], "the text has a part for the file, one for the picture and one for the sound")
+        let valued = rows.filter { $0.hasPrefix("  ") }
+        check(valued.count == rows.count - 5 && valued.allSatisfy { Array($0)[11] == " " && Array($0)[12] != " " && Array($0)[2] != " " },
+              "every line is a name and a value, and every value starts in the same column")
+        check(rows.contains("  Kind      QuickTime movie (MOV)") && rows.contains("  Length    0:03") && rows.contains("  Size      \(Bytes.text(film.bytes))")
+            && rows.contains("  Title     Check Film") && rows.contains("  Stored    1280 × 720") && rows.contains("  Shown     1280 × 720") && rows.contains("  Turned    No")
+            && rows.contains("  Frames    30 a second") && rows.contains("  Depth     8 bits") && rows.contains("  Codec     AAC") && rows.contains("  Rate      44.1 kHz")
+            && rows.contains("  Channels  Stereo") && rows.contains("  Language  Not stated"), "and they say what was found, in plain words")
+        check(said?.text == MediaInfo.text(known), "the tool's answer is that text")
+
+        // The same as JSON.
+        let json = run(tool, [film], ["as": "json"]).first?.text ?? ""
+        let coder = JSONDecoder()
+        coder.dateDecodingStrategy = .iso8601
+        let back = try? coder.decode(MediaInfo.Facts.self, from: Data(json.utf8))
+        var whole = known
+        whole.file.made = whole.file.made.map { Date(timeIntervalSince1970: $0.timeIntervalSince1970.rounded(.down)) }
+        check(back == whole, "as JSON it holds the very same facts, read back")
+        let loose = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+        check(Set(loose?.keys.map { $0 } ?? []) == ["file", "pictures", "sounds", "others"] && ((loose?["pictures"] as? [[String: Any]])?.first?["width"] as? Int) == 1280
+            && ((loose?["file"] as? [String: Any])?["seconds"] as? Double).map { near($0, 3, 0.01) } == true, "with numbers as numbers, for a program to read")
+    } else {
+        check(false, "Media Info reads a film: \(said?.note ?? "")")
+    }
+
+    // Turned, HDR, and other ways of storing a picture.
+    let held = Clip.make("held-info.mov", turn: Clip.upright(height: 360))
+    check(facts(held)?.pictures.first.map { $0.width == 640 && $0.height == 360 && $0.shownWidth == 360 && $0.shownHeight == 640 && $0.turned == "90° right" } == true,
+          "a video held upright is 640 by 360 as stored, 360 by 640 as shown, and turned 90° right")
+    let turns: [(CGAffineTransform, String)] = [
+        (.identity, "No"), (CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 9, ty: 0), "90° right"), (CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 9, ty: 9), "180°"),
+        (CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 9), "90° left"), (CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 9, ty: 0), "Mirrored"),
+        (CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0), "90° right, mirrored"),
+    ]
+    check(turns.allSatisfy { MediaInfo.turned($0.0) == $0.1 }, "every turn a file can ask for is named: \(turns.map { MediaInfo.turned($0.0) }.joined(separator: "; "))")
+    let bright = facts(Clip.bright("bright-info.mov"))?.pictures.first
+    print("     HDR film: \(bright.map { "\($0.codec) (\($0.profile ?? "")), \($0.colour), \($0.bitDepth ?? 0) bits" } ?? "not read")")
+    // This Mac's own encoder marks such a film as Dolby Vision as well, as iPhones do. Older ones do not.
+    check(bright.map { $0.codec == "HEVC" && $0.profile?.hasPrefix("Main 10, level ") == true && $0.hdr && ["HDR (HLG)", "HDR (Dolby Vision, HLG)"].contains($0.colour) && $0.bitDepth == 10 } == true,
+          "an HDR video is HEVC, Main 10, HDR of the HLG kind, with ten bits")
+    // This Mac's encoder makes such a film with eight bits at some times and ten at others, so what
+    // the film really holds is asked of the film itself.
+    let plainer = Clip.make("hevc-info.mp4", codec: .hevc)
+    let other = facts(plainer), deep = inside(plainer).deep
+    print("     HEVC film: \(other?.file.kind ?? "not read"), \(other?.pictures.first.map { "\($0.codec) (\($0.profile ?? "")), \($0.colour), \($0.bitDepth ?? 0) bits" } ?? "no picture")")
+    check(other?.file.kind == "MPEG-4 movie (MP4)" && other?.pictures.first.map { $0.codec == "HEVC" && $0.profile?.hasPrefix(deep ? "Main 10, level " : "Main, level ") == true && !$0.hdr && $0.bitDepth == (deep ? 10 : 8) } == true,
+          "a plain HEVC video in an MP4 is HEVC, with the profile and the bits it really has, and not HDR")
+    let pro = facts(Clip.make("prores-info.mov", seconds: 1, codec: .proRes422))?.pictures.first
+    print("     ProRes film: \(pro.map { "\($0.codec), \($0.colour), \($0.bitDepth ?? 0) bits" } ?? "not read")")
+    check(pro.map { $0.codec == "ProRes 422" && $0.profile == nil && $0.bitDepth == 10 } == true, "a ProRes video is named as ProRes 422, with ten bits")
+    let known: [(String, String)] = [("avc1", "H.264"), ("hvc1", "HEVC"), ("apch", "ProRes 422 HQ"), ("ap4h", "ProRes 4444"), ("av01", "AV1"), ("jpeg", "Motion JPEG"), ("zzzz", "\"zzzz\"")]
+    check(known.allSatisfy { MediaInfo.codec($0.0).name == $0.1 }, "codecs are named in plain words, and one that is not known by its four letters")
+    let avc = Data([1, 100, 0, 41]), hevc = Data([1, 2] + [UInt8](repeating: 0, count: 10) + [153, 0, 0, 0, 0, 2])
+    check(MediaInfo.codec("avc1", ["avcC": avc]).profile == "High, level 4.1" && MediaInfo.codec("hvc1", ["hvcC": hevc]).profile == "Main 10, level 5.1"
+        && MediaInfo.codec("hvc1", ["hvcC": hevc]).depth == 10, "a profile and level are read from the notes a file keeps: High, level 4.1; Main 10, level 5.1")
+
+    // Sound files.
+    let wave = facts(Fixture.audio("info.wav")), packed = facts(Fixture.audio("info.m4a")), old = facts(Fixture.audio("info.aiff")), core = facts(Fixture.audio("info.caf"))
+    check(wave?.file.kind == "WAV sound" && wave?.pictures.isEmpty == true && wave?.sounds.first.map { $0.codec == "Uncompressed (PCM)" && $0.bitDepth == 16 && $0.sampleRate == 44100
+        && $0.channels == 2 && $0.bitsPerSecond == 1_411_200 } == true, "a WAV is plain samples: 16 bits, 44,100 a second, two channels, 1,411,200 bits a second")
+    check(packed?.file.kind == "MPEG-4 sound (M4A)" && packed?.sounds.first?.codec == "AAC" && old?.file.kind == "AIFF sound" && core?.file.kind == "Core Audio sound (CAF)",
+          "an M4A, an AIFF and a CAF are each named for what they are")
+    let exact = facts(steps("info-lossless.m4a", lossless: true))?.sounds.first
+    check(exact?.codec == "Apple Lossless" && exact?.bitDepth == 16, "an M4A that loses nothing is Apple Lossless with 16 bits")
+    let mono = facts(Clip.make("mono-info.mp4", rate: 48000, channels: 1))?.sounds.first
+    check(mono?.sampleRate == 48000 && mono?.channels == 1, "one channel at 48,000 samples a second is read as such")
+    let disguised = Fixture.folder.appendingPathComponent("really-a-wav.m4a")
+    try? FileManager.default.removeItem(at: disguised)
+    try? FileManager.default.copyItem(at: Fixture.folder.appendingPathComponent("info.wav"), to: disguised)
+    check(MediaInfo.kind(of: disguised, moving: false) == "WAV sound", "the kind of file goes by how the file begins, not by its name")
+    check(run(tool, [Fixture.folder.appendingPathComponent("info.wav")]).first?.note == "Uncompressed (PCM) · 44.1 kHz · 0:02", "the few words for a sound say how it is stored, its rate and its length")
+    check(MediaInfo.rate(128_000) == "128 kbps" && MediaInfo.rate(3_680_000) == "3.7 Mbps" && MediaInfo.rate(12_000_000) == "12 Mbps" && MediaInfo.number(29.97) == "29.97"
+        && MediaInfo.number(23.976) == "23.976" && MediaInfo.number(30) == "30" && MediaInfo.channels(1) == "Mono" && MediaInfo.channels(6) == "6 channels", "numbers are written the way they are said: 128 kbps, 3.7 Mbps, 29.97, 23.976")
+
+    // Languages, details and the date, and tracks that are neither picture nor sound.
+    let second = Fixture.audio("info-second.m4a", seconds: 3, pitch: 880)
+    if let many = assembled("many.mov", picture: film, sounds: [(film, "en-GB"), (second, "fr-CA")], details: [
+        (.quickTimeMetadataCreationDate, "2026-01-02T03:04:05Z"), (.commonIdentifierArtist, "The Checkers"), (.commonIdentifierTitle, "Two Tongues"),
+    ]), let found = facts(many) {
+        let text = MediaInfo.text(found, mac: english, zone: greenwich)
+        print(text.split(separator: "\n", omittingEmptySubsequences: false).map { "     " + $0 }.joined(separator: "\n"))
+        check(found.sounds.count == 2 && found.sounds.map(\.language) == ["en-GB", "fr-CA"] && text.contains("Sound 1\n") && text.contains("Sound 2\n")
+            && text.contains("  Language  English (United Kingdom)") && text.contains("  Language  French (Canada)"), "two sounds in two languages are each listed, with the language of each")
+        check(found.file.made == Date(timeIntervalSince1970: 1_767_323_045) && text.contains("  Made      2 Jan 2026 at 03:04"), "the date a file says it was made on is read and written out")
+        check(found.file.details == ["title": "Two Tongues", "artist": "The Checkers"] && text.contains("  Title     Two Tongues\n  Artist    The Checkers"), "its title and artist are listed, the title first")
+    } else {
+        check(false, "a film with two sounds could be made and read")
+    }
+    if let more = subtitled("subtitled.mov", from: film), let found = facts(more) {
+        let text = MediaInfo.text(found, mac: english, zone: greenwich)
+        check(found.others.map(\.kind) == ["Subtitles", "Timecode"] && found.others.first?.language == "spa" && found.others.map(\.form) == ["tx3g", "tmcd"],
+              "a subtitle track and a timecode track are found, each by its kind")
+        check(text.hasSuffix("Also\n  Subtitles  Spanish\n  Timecode"), "and listed after the picture and the sound")
+    } else {
+        print("     NOT CHECKED: a film with a subtitle track could not be made here")
+    }
+
+    // What cannot be read, and many at once.
+    let wrong = run(tool, [Fixture.text("not-media.mp4", "hello"), film])
+    check(wrong.count == 2 && wrong[0].failed && wrong[0].note == "This is not a video or sound file that this Mac can open." && !wrong[1].failed, "a file that is neither fails plainly, and the rest are still read")
+    let dozen = (0..<12).map { index -> URL in
+        index % 3 == 0 ? Clip.make("info-\(index).mp4", seconds: 1, width: 320 + index * 16, height: 180, sound: index % 2 == 0 ? .aac : .none)
+            : Fixture.audio("info-\(index).\(index % 3 == 1 ? "wav" : "m4a")", seconds: 1 + Double(index) / 4)
+    }
+    let together = run(tool, dozen), alone = dozen.map { run(tool, [$0]).first }
+    check(together.count == 12 && zip(together, alone).allSatisfy { $0.text != nil && $0.text == $1?.text && $0.note == $1?.note } && Set(together.compactMap(\.text)).count == 12,
+          "a dozen files read at once are answered as each is alone")
+    check((try? Data(contentsOf: film)) == before && before != nil, "the film it was given is unchanged")
+}
+
+func checkReplaceAudio() {
+    section("Replace Audio")
+    let tool = ReplaceAudio()
+    // The film plays the note A (440); the sound files play the A above it (880), so each can be told by ear.
+    let film = Clip.make("silver.mp4", seconds: 3, title: "Check Film")
+    let song = Fixture.audio("song.m4a", seconds: 5, pitch: 880), blip = twoNotes("blip.wav", 660, 990)
+    let kept = [film, song, blip].map { ($0, try? Data(contentsOf: $0)) }
+    let own = heard(film), new = heard(song)
+    let ownLevel = note(own, 440, from: 0.2, to: 2.8), newLevel = note(new, 880, from: 0.2, to: 2.8)
+    print(String(format: "     the film's own note is %.3f strong, the new sound's %.3f", ownLevel, newLevel))
+    check(ownLevel > 0.3 && newLevel > 0.3 && note(own, 880, from: 0.2, to: 2.8) < 0.01, "the made-up film plays one note and the sound file another")
+
+    let made = watch(tool, [film, song])
+    if let file = made.outputs.first?.file {
+        let now = inside(file), was = inside(film), sound = heard(file)
+        print(String(format: "     replaced: %@, %.3f s, new note %.3f, old note %.3f, note \"%@\"", file.lastPathComponent, playingTime(file), note(sound, 880, from: 0.2, to: 2.8), note(sound, 440, from: 0.2, to: 2.8), made.outputs[0].note))
+        check(made.outputs.count == 1 && made.outputs[0].source == nil && file.lastPathComponent == "silver.mp4" && made.left == ["silver.mp4"], "Replace Audio makes one video from the two, named after the video, and nothing else")
+        check(pictureData(file) == pictureData(film) && !pictureData(film).isEmpty && now.picture == was.picture && now.frames == was.frames, "its picture is the original's, byte for byte: nothing was saved again")
+        check(near(note(sound, 880, from: 0.2, to: 2.8), newLevel, newLevel * 0.08), "the new sound is heard, as loud as it was")
+        check(note(sound, 440, from: 0.2, to: 2.8) < 0.01, "and the video's own sound is not")
+        check(near(playingTime(file), playingTime(film), 0.02) && sound.count <= Int(44100 * 3.06), "it is as long as the video: the longer sound is cut off there")
+        check(now.sound == "aac " && now.channels == 2 && now.title == "Check Film" && made.outputs[0].note == "New sound, cut to the video's length", "the sound is AAC, the title is kept, and the note says what was done")
+        check(made.reports.count > 5 && made.reports == made.reports.sorted() && made.reports.last == 1, "progress climbs to the end")
+    } else {
+        check(false, "Replace Audio: \(made.outputs.first?.note ?? "")")
+    }
+    let turned = run(tool, [song, film]).first?.file
+    check(turned.map { pictureData($0) == pictureData(film) && near(note(heard($0), 880, from: 0.2, to: 2.8), newLevel, newLevel * 0.08) } == true, "the sound file may come first: the two are told apart by what is in them")
+
+    // Mix, and how loud.
+    let both = run(tool, [film, song], ["keep": "mix"]).first
+    let mixed = heard(both?.file)
+    print(String(format: "     mixed: new note %.3f, old note %.3f", note(mixed, 880, from: 0.2, to: 2.8), note(mixed, 440, from: 0.2, to: 2.8)))
+    check(near(note(mixed, 880, from: 0.2, to: 2.8), newLevel, newLevel * 0.08) && near(note(mixed, 440, from: 0.2, to: 2.8), ownLevel, ownLevel * 0.08) && both?.note == "New sound laid over the old, cut to the video's length",
+          "Mix: both are heard, each as loud as it was")
+    let half = heard(run(tool, [film, song], ["keep": "mix", "level": "50"]).first?.file)
+    check(near(note(half, 880, from: 0.2, to: 2.8), newLevel / 2, newLevel * 0.05) && near(note(half, 440, from: 0.2, to: 2.8), ownLevel, ownLevel * 0.08), "at 50 per cent the new sound is half as strong, and the video's own as it was")
+    let quiet = twoNotes("quiet.wav", 880, 880, level: 0.1)
+    let soft = note(heard(quiet), 880, from: 0.1, to: 0.9)
+    let loud = heard(run(tool, [film, quiet], ["level": "200"]).first?.file), none = heard(run(tool, [film, song], ["level": "0"]).first?.file)
+    print(String(format: "     a quiet sound %.3f strong comes out %.3f at 200 per cent", soft, note(loud, 880, from: 0.1, to: 0.9)))
+    check(near(note(loud, 880, from: 0.1, to: 0.9), soft * 2, soft * 0.15), "at 200 per cent a quiet sound is twice as strong")
+    check(note(none, 880, from: 0.2, to: 2.8) < 0.005 && note(none, 440, from: 0.2, to: 2.8) < 0.005, "and at nought nothing is heard")
+
+    // A sound shorter than the video.
+    let cut = run(tool, [film, blip]).first
+    let once = heard(cut?.file)
+    check(note(once, 660, from: 0.05, to: 0.45) > 0.3 && note(once, 990, from: 0.55, to: 0.95) > 0.3, "a short sound is heard from the start")
+    check(tone(cut?.file ?? film, from: 1.2, to: 2.8).level < 0.005 && cut?.file.map { near(playingTime($0), 3, 0.02) } == true && cut?.note == "New sound", "Cut: after it ends there is silence, and the video is as long as ever")
+    let round = run(tool, [film, blip], ["fit": "loop"]).first
+    let again = heard(round?.file)
+    let turnsOf: [[Double]] = (0..<3).map { turn in
+        let start = Double(turn)
+        return [
+            note(again, 660, from: start + 0.05, to: start + 0.45), note(again, 990, from: start + 0.05, to: start + 0.45),
+            note(again, 660, from: start + 0.55, to: start + 0.95), note(again, 990, from: start + 0.55, to: start + 0.95),
+        ]
+    }
+    print("     looped: " + turnsOf.map { String(format: "%.2f/%.2f then %.2f/%.2f", $0[0], $0[1], $0[2], $0[3]) }.joined(separator: ", "))
+    check(turnsOf.allSatisfy { $0[0] > 0.3 && $0[1] < 0.03 && $0[2] < 0.03 && $0[3] > 0.3 }, "Loop: it comes round again and again, the first note then the second, to the end of the video")
+    check(round?.note == "New sound, played 3 times" && round?.file.map { near(playingTime($0), 3, 0.02) && pictureData($0) == pictureData(film) } == true, "the note counts the times, and the video is still as long")
+    // Where one turn meets the next, the sound carries straight on: no gap and no click.
+    let join = again.count > 46000 ? again[43600..<44600].map { abs($0) }.max() ?? 9 : 9
+    check(join < 0.75 && note(again, 990, from: 0.96, to: 0.995) > 0.2 && note(again, 660, from: 1.005, to: 1.04) > 0.2, "one turn runs straight into the next")
+
+    // Other kinds of video.
+    let held = Clip.make("held-sound.mov", turn: Clip.upright(height: 360))
+    let upright = run(tool, [held, song]).first?.file
+    check(upright.map { $0.pathExtension == "mov" && size($0, is: 360, 640) && pictureData($0) == pictureData(held) && apart(look($0, at: 1), look(held, at: 1)) < 1 } == true, "a video held upright stays upright, and a MOV stays a MOV")
+    let hdr = Clip.bright("bright-sound.mov")
+    let wide = run(tool, [hdr, song]).first?.file.map { inside($0) }
+    check(wide?.pictureBytes == inside(hdr).pictureBytes && wide?.deep == true && wide?.curve == "ITU_R_2100_HLG" && wide?.sound == "aac ", "an HDR video keeps its picture as it is, and gains the sound")
+    let silent = Clip.make("silent-sound.mp4", sound: .none)
+    let voiced = run(tool, [silent, song], ["keep": "mix"]).first
+    check(voiced?.note == "New sound, cut to the video's length" && near(note(heard(voiced?.file), 880, from: 0.2, to: 1.8), newLevel, newLevel * 0.08), "a video with no sound of its own simply gets the new one, even with Mix")
+    let pro = Clip.make("prores-sound.mov", seconds: 1, codec: .proRes422)
+    check(run(tool, [pro, song]).first?.file.map { inside($0).picture == "apcn" && pictureData($0) == pictureData(pro) } == true, "a ProRes video keeps its ProRes picture")
+
+    // What it will not take.
+    func refusal(_ inputs: [URL]) -> String {
+        let made = run(tool, inputs)
+        return made.count == 1 && made[0].failed && made[0].file == nil ? made[0].note : "not refused"
+    }
+    check(refusal([film, held]) == "Drop one video and one sound file. These are both videos.", "two videos are refused: \(refusal([film, held]))")
+    check(refusal([song, blip]) == "Drop one video and one sound file. These are both sound files.", "two sound files are refused: \(refusal([song, blip]))")
+    check(refusal([film, song, blip]) == "Drop one video and one sound file. These are 3 files." && refusal([film]) == "Drop one video and one sound file.", "three files, or one, are refused")
+    let fake = Fixture.text("not-a-song.mp3", "hello")
+    check(refusal([film, fake]) == "not-a-song.mp3 is not a video or a sound file that this Mac can open.", "a file that is neither is named: \(refusal([film, fake]))")
+
+    let long = Clip.make("long-sound.mp4", seconds: 20, width: 1280, height: 720)
+    let halted = watch(tool, [long, song], ["fit": "loop"], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty, "stopped part way, it leaves no half-made file")
+    check(kept.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 && $0.1 != nil }, "the video and the sounds it was given are unchanged")
+}
+
+/// The colours of every dot of a picture, four bytes each, top row first.
+private func colours(_ image: CGImage?) -> (bytes: [UInt8], wide: Int, high: Int)? {
+    guard let image else { return nil }
+    var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+    let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
+        guard let context = CGContext(
+            data: raw.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return true
+    }
+    return drawn ? (bytes, image.width, image.height) : nil
+}
+
+/// How two pictures of one size differ: on average inside a part of them and outside it (0 for the
+/// same, 255 for black against white), how many dots differ a lot, and the box round those. The
+/// part and the box are counted from the top left.
+private func differ(_ one: CGImage?, _ two: CGImage?, in part: CGRect = .zero) -> (inside: Double, outside: Double, strong: Int, box: CGRect) {
+    guard let a = colours(one), let b = colours(two), a.wide == b.wide, a.high == b.high else { return (255, 255, -1, .null) }
+    var inside = 0, outside = 0, within = 0, strong = 0
+    var left = a.wide, right = -1, top = a.high, bottom = -1
+    for y in 0..<a.high {
+        for x in 0..<a.wide {
+            let at = (y * a.wide + x) * 4
+            let red = abs(Int(a.bytes[at]) - Int(b.bytes[at])), green = abs(Int(a.bytes[at + 1]) - Int(b.bytes[at + 1]))
+            let blue = abs(Int(a.bytes[at + 2]) - Int(b.bytes[at + 2]))
+            if part.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) {
+                inside += red + green + blue
+                within += 1
+            } else {
+                outside += red + green + blue
+            }
+            if max(red, green, blue) > 90 {
+                strong += 1
+                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
+            }
+        }
+    }
+    let rest = a.wide * a.high - within
+    return (
+        within > 0 ? Double(inside) / Double(within * 3) : 0, rest > 0 ? Double(outside) / Double(rest * 3) : 0, strong,
+        strong > 0 ? CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1) : .null
+    )
+}
+
+/// The words that can be read in a picture, by the Mac's own reading of text in pictures.
+private func wordsSeen(_ image: CGImage?, _ languages: [String] = ["en-US"]) -> String {
+    guard let image else { return "" }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = languages
+    request.usesLanguageCorrection = true
+    try? VNImageRequestHandler(cgImage: image).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
+func checkBurnSubtitles() {
+    section("Burn In Subtitles")
+    let tool = BurnSubtitles()
+
+    // Reading subtitle files. These need no video.
+    do {
+        let srt = "\u{FEFF}1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i> there\r\nSecond row\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000 X1:10 Y1:20\r\n{\\an8}Up top &amp; more\r\n\r\n"
+        let read = Subtitles.parse(srt)
+        check(read.lines == [Script.Line(start: 1, end: 2.5, text: "Hello there\nSecond row"), Script.Line(start: 3, end: 4, text: "Up top & more")] && read.skipped == 0,
+              "an .srt file is read: its times, its rows of words, and none of its numbers or marks")
+        let vtt = "WEBVTT - made up\n\nNOTE a note\nover two rows\n\nSTYLE\n::cue { color: red }\n\nintro\n00:01.000 --> 00:02.500 line:0 position:50%\n<v Anna>Hello <b>there</b>\n\n01:00:03.000 --> 01:00:04.5\nAn hour in\n"
+        let web = Subtitles.parse(vtt)
+        check(web.lines == [Script.Line(start: 1, end: 2.5, text: "Hello there"), Script.Line(start: 3603, end: 3604.5, text: "An hour in")] && web.skipped == 0,
+              "a .vtt file is read: times with or without hours, and its heading, notes, styles and names passed over")
+        let crowded = Subtitles.parse("1\n00:00:01,000 --> 00:00:02,000\nOne\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n")
+        check(crowded.lines.map(\.text) == ["One", "Two"], "entries with no empty row between them are still told apart")
+        let over = Subtitles.parse("00:00:05,000 --> 00:00:08,000\nLater\n\n00:00:01,000 --> 00:00:06,000\nSooner\n")
+        check(over.lines == [Script.Line(start: 1, end: 5, text: "Sooner"), Script.Line(start: 5, end: 8, text: "Later")], "lines come back in the order they go up, and one comes down when the next goes up")
+        let part = Subtitles.parse("1\n00:00:01,000 --> soon\nLost\n\n2\n00:00:05,000 --> 00:00:04,000\nBackwards\n\n3\n00:00:06,000 --> 00:00:07,000\nKept\n")
+        check(part.lines.map(\.text) == ["Kept"] && part.skipped == 2, "an entry whose times cannot be read, or that ends before it starts, is counted and left out")
+        check(Subtitles.parse("Just some words.\nNothing like a subtitle.\n").lines.isEmpty && Subtitles.parse("").lines.isEmpty, "a file with no times in it holds no subtitles")
+        let inside = Subtitles.within([Script.Line(start: 1, end: 2, text: "a"), Script.Line(start: 2.5, end: 9, text: "b"), Script.Line(start: 3, end: 4, text: "c"), Script.Line(start: 100, end: 104, text: "d")], 3)
+        check(inside == [Script.Line(start: 1, end: 2, text: "a"), Script.Line(start: 2.5, end: 3, text: "b")], "a line that starts after the end is left out, and one that runs past it comes down at the end")
+        let western = Fixture.folder.appendingPathComponent("western.srt")
+        try? Data([0x31, 0x0A] + Array("00:00:01,000 --> 00:00:02,000\nCaf".utf8) + [0xE9, 0x0A]).write(to: western)
+        check((try? Subtitles.read(western))?.lines.first?.text == "Café", "an older file in the letters of western Europe is read too")
+    }
+
+    // Laying the words out, for pictures of every shape.
+    do {
+        let sizes = [CGSize(width: 1920, height: 1080), CGSize(width: 1080, height: 1920), CGSize(width: 1080, height: 1080), CGSize(width: 320, height: 180), CGSize(width: 3840, height: 2160)]
+        let long = "This one is a long line that goes on and on, far past what one row can hold, so that it has to be wrapped into two rows of much the same width."
+        let texts = [
+            "Short.", "Two rows,\nas they came.", "Three\nrows\ngiven.", long, String(repeating: "Pneumono", count: 12), String(repeating: "字幕", count: 40),
+            "مرحبا بالعالم، كيف حالك اليوم؟", String(repeating: "word ", count: 80),
+        ]
+        var fits = true, whole = true, placed = true
+        for size in sizes {
+            for text in texts {
+                for (kind, top, box) in [(SubtitleLook.Size.small, false, false), (.medium, true, false), (.large, false, true), (.large, true, true)] {
+                    let look = SubtitleLook(size: kind, top: top, box: box), sheet = look.sheet(text, in: size)
+                    let edge = (min(size.width, size.height) * 0.05).rounded()
+                    if !(1...2).contains(sheet.rows.count) || sheet.frame.minX < size.width * 0.05 - 1 || sheet.frame.maxX > size.width * 0.95 + 1
+                        || sheet.letters > look.height(in: size) || !CGRect(origin: .zero, size: size).contains(sheet.reach) || !sheet.reach.contains(sheet.frame) {
+                        fits = false
+                        print("     does not fit: \(text.prefix(20)) at \(size): \(sheet.rows.count) rows, \(sheet.frame)")
+                    }
+                    let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).joined(separator: " ")
+                    if text.contains(" ") ? sheet.rows.joined(separator: " ") != words : sheet.rows.joined() != words {
+                        whole = false
+                        print("     words lost: \(text.prefix(20)) at \(size): \(sheet.rows)")
+                    }
+                    if top ? sheet.frame.minY != edge : sheet.frame.maxY != size.height - edge { placed = false }
+                }
+            }
+        }
+        check(fits, "whatever the words and the shape of the picture, they are laid out in one row or two, inside the picture with room at the sides")
+        check(whole, "with every word kept, in order")
+        check(placed, "near the bottom, or near the top when asked")
+        let wide = CGSize(width: 1920, height: 1080), tall = CGSize(width: 1080, height: 1920)
+        let look = SubtitleLook()
+        check(look.height(in: wide) == 54 && look.height(in: tall) == 54 && SubtitleLook(size: .small).height(in: wide) < 54 && SubtitleLook(size: .large).height(in: wide) > 54,
+              "the letters are a share of the picture's shorter side, so a tall video and a wide one read alike")
+        check(look.sheet("Two rows,\nas they came.", in: wide).rows == ["Two rows,", "as they came."] && look.sheet("Three\nrows\ngiven.", in: wide).rows == ["Three rows given."],
+              "two rows that fit are kept as they came, and three are run together")
+        let halved = look.sheet("The first half of this long line ends here, and the second half of it goes on over there.", in: wide)
+        check(halved.rows == ["The first half of this long line ends here,", "and the second half of it goes on over there."] && halved.letters == 54,
+              "a line too long for one row is split after a comma, into two of much the same width")
+        let split = look.sheet(long, in: wide)
+        print("     the long line at 1920 by 1080: \(split.rows) in letters \(Int(split.letters)) high; at 1080 by 1920: letters \(Int(look.sheet(long, in: tall).letters)) high")
+        check(split.rows == ["This one is a long line that goes on and on, far past what one row can hold,", "so that it has to be wrapped into two rows of much the same width."]
+            && split.letters < 54 && split.letters > 40 && look.sheet(long, in: tall).letters < split.letters && look.sheet(long, in: tall).rows.count == 2,
+              "and where two rows are still too wide, the letters are made smaller until they fit")
+        let image = look.picture(of: split)
+        let dots = colours(image)?.bytes ?? []
+        var white = 0, black = 0, clear = 0
+        for at in stride(from: 0, to: dots.count, by: 4) {
+            if dots[at + 3] == 0 { clear += 1 } else if dots[at + 3] > 240 { if dots[at] > 240 { white += 1 } else if dots[at] < 15 { black += 1 } }
+        }
+        check(image.map { CGFloat($0.width) == split.reach.width && CGFloat($0.height) == split.reach.height } == true && white > 5000 && black > 5000 && clear > white,
+              "the words are drawn white with a dark edge on a clear sheet (\(white) white dots, \(black) black)")
+    }
+
+    // A film to draw on: plain enough that a change in it can be told from the wear of saving it again.
+    let film = Clip.make("words.mp4", seconds: 4, width: 1280, height: 720, busy: false, title: "Check Film")
+    let picture = CGSize(width: 1280, height: 720)
+    let long = "This one is a long line that goes on and on, far past what one row can hold, so that it has to be wrapped into two rows of much the same width."
+    let script = """
+    1
+    00:00:00,500 --> 00:00:01,500
+    The quick brown fox jumps over the lazy dog.
+
+    2
+    00:00:02,000 --> 00:00:03,000
+    Café déjà vu, señor. Ångström!
+    مرحبا بالعالم، كيف حالك اليوم؟
+
+    3
+    00:00:03,200 --> 00:00:09,000
+    \(long)
+
+    4
+    00:01:40,000 --> 00:01:44,000
+    Past the end.
+
+    """
+    let srt = Fixture.text("words.srt", script)
+    let kept = [film, srt].map { ($0, try? Data(contentsOf: $0)) }
+    let first = "The quick brown fox jumps over the lazy dog."
+
+    let made = watch(tool, [film, srt])
+    guard let file = made.outputs.first?.file, made.outputs.first?.failed == false else {
+        check(false, "Burn In Subtitles: \(made.outputs.first?.note ?? "")")
+        return
+    }
+    let now = inside(file), was = inside(film)
+    print("     \(file.lastPathComponent): \(Bytes.text(file.bytes)) from \(Bytes.text(film.bytes)), \(now.picture), \(now.frames) frames, note \"\(made.outputs[0].note)\"")
+    check(made.outputs.count == 1 && made.outputs[0].source == nil && file.lastPathComponent == "words.mp4" && made.left == ["words.mp4"], "Burn In Subtitles makes one video from the video and its subtitle file, and nothing else")
+    check(size(file, is: 1280, 720) && near(playingTime(file), 4, 0.02) && now.picture == "avc1" && now.frames == was.frames && now.title == "Check Film", "it is the same size and length, with every frame and its title")
+    check(now.sound == "aac " && now.soundBytes == was.soundBytes && near(tone(file).pitch, 440, 5), "its sound is the original's, byte for byte")
+    check(made.outputs[0].note == "3 subtitles" && made.reports.count > 20 && made.reports == made.reports.sorted() && made.reports.last == 1, "the note counts the subtitles that fall inside the video, and progress climbs to the end")
+
+    // At a moment inside a subtitle, the dots where the words go have changed, and no others.
+    let usual = SubtitleLook(), sheet = usual.sheet(first, in: picture)
+    let during = differ(frame(film, at: 1), frame(file, at: 1), in: sheet.reach)
+    print(String(format: "     at 1 s: changed by %.1f where the words go and %.2f elsewhere; %d dots changed a lot, inside %@; the words go in %@", during.inside, during.outside, during.strong, "\(during.box)", "\(sheet.reach)"))
+    check(during.inside > 25 && during.strong > 3000, "at a moment inside a subtitle the dots where its words go have changed")
+    check(during.outside < 2 && sheet.reach.insetBy(dx: -2, dy: -2).contains(during.box), "and elsewhere they have not")
+    check(during.box.width > sheet.frame.width * 0.95 && abs(during.box.midX - 640) < 4, "the words are as wide as they were laid out, in the middle")
+    let seen = wordsSeen(frame(file, at: 1))
+    print("     read back from the picture: \(seen.replacingOccurrences(of: "\n", with: " / "))")
+    check(seen.contains(first), "they can be read back from the picture: \(first)")
+    let between = differ(frame(film, at: 1.75), frame(file, at: 1.75), in: sheet.reach)
+    print(String(format: "     at 1.75 s, between subtitles: changed by %.2f there and %.2f elsewhere, %d dots a lot", between.inside, between.outside, between.strong))
+    check(between.inside < 2 && between.outside < 2 && between.strong == 0 && !wordsSeen(frame(file, at: 1.75)).contains("fox"), "between subtitles nothing has changed")
+    let edges = [14.0 / 30, 15.0 / 30, 44.0 / 30, 45.0 / 30].map { differ(frame(film, at: $0), frame(file, at: $0)).strong }
+    check(edges[0] == 0 && edges[1] > 3000 && edges[2] > 3000 && edges[3] == 0, "a subtitle goes up on the frame its time falls on and is gone on the frame it ends at \(edges)")
+
+    // Accents, and a line written from right to left.
+    let both = "Café déjà vu, señor. Ångström!\nمرحبا بالعالم، كيف حالك اليوم؟"
+    let pair = usual.sheet(both, in: picture), second = differ(frame(film, at: 2.5), frame(file, at: 2.5), in: pair.reach)
+    let accents = wordsSeen(frame(file, at: 2.5), ["fr-FR", "es-ES", "sv-SE"])
+    print("     read back at 2.5 s: \(accents.replacingOccurrences(of: "\n", with: " / "))")
+    check(pair.rows.count == 2 && second.inside > 25 && second.outside < 2 && second.box.height > pair.frame.height * 0.8, "a subtitle of two rows is drawn as two rows")
+    check(accents.contains("Café déjà vu, señor."), "letters with accents are drawn, and read back")
+    let reads = (try? VNRecognizeTextRequest().supportedRecognitionLanguages()) ?? []
+    if reads.contains("ar-SA") {
+        let arabic = wordsSeen(frame(file, at: 2.5), ["ar-SA"])
+        print("     read back as Arabic: \(arabic.replacingOccurrences(of: "\n", with: " / "))")
+        check(arabic.contains("مرحبا بالعالم") && arabic.contains("كيف حالك اليوم"), "a line written from right to left is drawn joined up and in its own order, and read back")
+    } else {
+        print("     NOT CHECKED: this Mac does not read Arabic in pictures, so the right-to-left line was only seen to be drawn")
+    }
+    // The Arabic row is as wide as its letters, joined up, are laid out: loose letters would be wider.
+    check(second.box.maxY > pair.frame.minY + pair.frame.height * 0.75, "the right-to-left row is drawn under the first")
+
+    // A long line, and one that runs past the end of the video.
+    let wrapped = usual.sheet(long, in: picture), third = differ(frame(film, at: 3.5), frame(file, at: 3.5), in: wrapped.reach)
+    check(wrapped.rows.count == 2 && third.inside > 25 && third.outside < 2 && third.box.minX >= 1280 * 0.05 - 3 && third.box.maxX <= 1280 * 0.95 + 3, "a long line is wrapped into two rows that stay inside the picture")
+    check(differ(frame(film, at: 3.9), frame(file, at: 3.9)).strong > 3000, "a subtitle that runs past the end of the video stays up to the end, and one that starts after it is ignored")
+
+    // The options.
+    let small = run(tool, [film, srt], ["size": "small"]).first?.file, large = run(tool, [film, srt], ["size": "large"]).first?.file
+    let heights = [small, file, large].map { differ(frame(film, at: 1), frame($0, at: 1)).box }
+    let reaches = [SubtitleLook.Size.small, .medium, .large].map { SubtitleLook(size: $0).sheet(first, in: picture).reach }
+    print("     small, medium and large words are \(heights.map { Int($0.height) }) dots high and \(heights.map { Int($0.width) }) wide")
+    check(heights[0].height < heights[1].height && heights[1].height < heights[2].height && heights[0].width < heights[1].width && heights[1].width < heights[2].width
+        && zip(heights, reaches).allSatisfy { $1.insetBy(dx: -2, dy: -2).contains($0) }, "Small, Medium and Large draw the words smaller and larger, each where it was laid out")
+    let top = run(tool, [film, srt], ["place": "top"]).first?.file
+    let above = SubtitleLook(top: true).sheet(first, in: picture), high = differ(frame(film, at: 1), frame(top, at: 1), in: above.reach)
+    check(above.reach.maxY < 120 && high.inside > 25 && high.outside < 2 && above.reach.insetBy(dx: -2, dy: -2).contains(high.box) && wordsSeen(frame(top, at: 1)).contains(first), "Top draws them near the top instead")
+    let boxed = run(tool, [film, srt], ["box": "yes"]).first?.file
+    let band = SubtitleLook(box: true).sheet(first, in: picture), dark = differ(frame(film, at: 1), frame(boxed, at: 1), in: band.reach)
+    // A dot of the band well clear of the letters: just inside its left end, half way up.
+    let spot = CGRect(x: band.reach.minX + 4, y: band.reach.midY - 3, width: 6, height: 6)
+    let plainSpot = colours(frame(film, at: 1)?.cropping(to: spot)), bandSpot = colours(frame(boxed, at: 1)?.cropping(to: spot))
+    let lightBefore = plainSpot.map { Double($0.bytes.reduce(0) { $0 + Int($1) }) } ?? 0, lightAfter = bandSpot.map { Double($0.bytes.reduce(0) { $0 + Int($1) }) } ?? 1e9
+    print(String(format: "     with the band: changed by %.1f inside it (%.1f without), and a dot of the band is %.0f%% as bright as it was", dark.inside, during.inside, (lightAfter - 255 * 36) / max(lightBefore - 255 * 36, 1) * 100))
+    check(band.reach.contains(sheet.reach) && dark.inside > during.inside && dark.outside < 2 && (lightAfter - 255 * 36) < (lightBefore - 255 * 36) * 0.6 && wordsSeen(frame(boxed, at: 1)).contains(first),
+          "the band darkens the picture behind the words, and only there")
+
+    // A .vtt file, and the files in the other order.
+    let vtt = Fixture.text("words.vtt", "WEBVTT\n\n00:00.500 --> 00:01.500\n\(first)\n")
+    let web = run(tool, [vtt, film]).first
+    check(web?.note == "1 subtitle" && differ(frame(file, at: 1), frame(web?.file, at: 1)).inside < 1.5 && differ(frame(film, at: 2.5), frame(web?.file, at: 2.5)).strong == 0,
+          "a .vtt file given before the video draws the same words")
+    check(FileList.gather([film, srt, vtt], kinds: tool.accepts) == [film, srt, vtt], "videos, .srt and .vtt files are all taken when dropped")
+
+    // Videos stored turned, tall videos, and HDR.
+    let held = Clip.make("held-words.mov", seconds: 3, turn: Clip.upright(height: 360), busy: false)
+    let stood = run(tool, [held, srt]).first?.file
+    let narrow = usual.sheet(first, in: CGSize(width: 360, height: 640)), upright = differ(frame(held, at: 1), frame(stood, at: 1), in: narrow.reach)
+    print(String(format: "     held upright: %@, changed by %.1f where the words go and %.2f elsewhere, read back: %@", "\(videoSize(stood ?? held))", upright.inside, upright.outside, wordsSeen(frame(stood, at: 1)).replacingOccurrences(of: "\n", with: " / ")))
+    check(stood?.pathExtension == "mov" && size(stood, is: 360, 640) && whiteCorner(look(stood ?? film, at: 1.75)) == whiteCorner(look(held, at: 1.75)) && apart(look(stood ?? film, at: 1.75), look(held, at: 1.75)) < 3,
+          "a video stored on its side comes out the right way up, as it was shown")
+    check(narrow.rows.count == 2 && upright.inside > 20 && upright.outside < 2 && narrow.reach.insetBy(dx: -2, dy: -2).contains(upright.box) && bare(wordsSeen(frame(stood, at: 1))) == bare(first),
+          "with the words across the bottom of the picture as it is shown, the right way up")
+    let tall = Clip.make("tall-words.mp4", seconds: 4, width: 540, height: 960, busy: false)
+    let thin = run(tool, [tall, srt]).first?.file
+    let squeezed = usual.sheet(long, in: CGSize(width: 540, height: 960)), stack = differ(frame(tall, at: 3.5), frame(thin, at: 3.5), in: squeezed.reach)
+    print("     tall: letters \(Int(squeezed.letters)) high, \(stack.strong) dots changed a lot inside \(stack.box), \(String(format: "%.2f", stack.outside)) elsewhere")
+    check(squeezed.rows.count == 2 && stack.strong > 500 && stack.outside < 2 && stack.box.minX >= 540 * 0.05 - 3 && stack.box.maxX <= 540 * 0.95 + 3 && squeezed.reach.insetBy(dx: -2, dy: -2).contains(stack.box) && squeezed.frame.maxY <= 960 - 27,
+          "on a tall video a long line still goes in two rows inside the picture")
+    let odd = Clip.make("odd-words.mp4", seconds: 2, width: 854, height: 480, busy: false)
+    check(run(tool, [odd, srt]).first?.file.map { size($0, is: 854, 480) && wordsSeen(frame($0, at: 1)).contains(first) } == true, "a video of another size is drawn on at its own size")
+    let hdr = Clip.bright("bright-words.mov")
+    let toned = run(tool, [hdr, srt]).first?.file
+    if let toned {
+        let after = inside(toned), usual = run(CropVideo(), [hdr], ["shape": "4:3"]).first?.file.map { inside($0) }
+        print("     HDR: \(after.picture), \(after.curve), \(after.deep ? "ten" : "eight") bits, look differs by \(apart(look(hdr, at: 1.75), look(toned, at: 1.75))); Crop Video makes \(usual?.picture ?? "?"), \(usual?.curve ?? "?")")
+        check(after.curve == "ITU_R_709_2" && !after.deep && after.picture == usual?.picture && after.curve == usual?.curve && after.deep == usual?.deep, "an HDR video is brought to the plain range, as Crop Video does")
+        check(apart(look(hdr, at: 1.75), look(toned, at: 1.75)) < 12 && bare(wordsSeen(frame(toned, at: 1))) == bare(first), "it still looks much the same, with the words on it")
+    } else {
+        check(false, "an HDR video has its subtitles burned in")
+    }
+    let camera = Clip.make("camera-words.mov", sound: .plain)
+    let raw = run(tool, [camera, srt]).first?.file.map { inside($0) }
+    check(raw?.sound == "lpcm" && raw?.soundBytes == inside(camera).soundBytes && raw?.depth == 16, "sound stored as plain samples in a MOV is carried over as it is too")
+
+    // What it will not take.
+    func refusal(_ inputs: [URL], _ changes: [String: String] = [:]) -> String {
+        let made = run(tool, inputs, changes)
+        return made.count == 1 && made[0].failed && made[0].file == nil ? made[0].note : "not refused"
+    }
+    let prose = Fixture.text("prose.srt", "Just some words.\nNothing like a subtitle.\n"), empty = Fixture.text("empty.vtt", "")
+    check(refusal([film, prose]) == "prose.srt has no subtitles in it that can be read. Each needs a line of times, such as 00:00:01,000 --> 00:00:04,000."
+        && refusal([film, empty]).hasPrefix("empty.vtt has no subtitles in it"), "a broken subtitle file fails plainly: \(refusal([film, prose]))")
+    let late = Fixture.text("late.srt", "1\n00:01:40,000 --> 00:01:44,000\nPast the end.\n")
+    check(refusal([film, late]) == "None of the subtitles in late.srt fall inside this video, which is 0:04 long.", "so does one whose every line comes after the video has ended")
+    let some = run(tool, [film, Fixture.text("some.srt", "1\n00:00:01,000 --> soon\nLost\n\n2\n00:00:02,000 --> 00:00:03,000\nKept\n")]).first
+    check(some?.failed == false && some?.note == "1 subtitle, 1 could not be read", "one bad entry among good ones is left out, and the note says so")
+    check(refusal([film, held, srt]) == "Drop one video, and its subtitle file if it has one. These are 2 videos." && refusal([film, srt, late]) == "Drop one video, and its subtitle file if it has one. These are 2 subtitle files."
+        && refusal([srt]) == "Add the video these subtitles go with.", "two videos, two subtitle files, or subtitles with no video are refused, saying what to drop")
+    check(refusal([Fixture.text("not-a-film.mp4", "hello"), srt]) == Movie.unreadable, "a file that is no video fails plainly")
+    let mute = Clip.make("mute-words.mp4", sound: .none)
+    check(refusal([mute]) == "This video has no sound, so there is no speech to write out. Add a subtitle file.", "with no subtitle file, a video with no sound fails plainly")
+    check(run(tool, [mute, srt]).first?.file.map { !hasSound($0) && wordsSeen(frame($0, at: 1)).contains(first) } == true, "though with a subtitle file it needs no sound")
+
+    let lengthy = Clip.make("long-words.mp4", seconds: 20, width: 1280, height: 720)
+    let halted = watch(tool, [lengthy, srt], stopAt: 0.3)
+    check(halted.stopped && halted.left.isEmpty, "stopped part way, it leaves no half-made file")
+
+    // With no subtitle file, the speech is written out first.
+    checkSpokenSubtitles(tool)
+    check(kept.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 && $0.1 != nil }, "the video and the subtitle file it was given are unchanged")
+}
+
+private func checkSpokenSubtitles(_ tool: BurnSubtitles) {
+    let said = "The quick brown fox jumps over the lazy dog. [[slnc 1500]] After a pause, the second sentence begins."
+    guard let speech = spoken("burn-speech.aiff", said) else {
+        print("     NOT CHECKED: the Mac's voice could not be recorded, so no speech was burned in")
+        return
+    }
+    let length = playingTime(speech)
+    let silent = Clip.make("talk-picture.mp4", seconds: (length + 0.5).rounded(.up), width: 1280, height: 720, busy: false, sound: .none)
+    guard let talkie = assembled("talkie-words.mov", picture: silent, sounds: [(speech, "en-US")]) else {
+        check(false, "a film with speech in it could be made")
+        return
+    }
+    // What Transcribe makes of the same speech says which words to expect, and when.
+    let titles = run(Transcribe(), [talkie], ["as": "subtitles", "language": "en-US"]).first
+    if let titles, titles.failed, titles.note.contains("has not yet got") || titles.note.contains("needs macOS") || titles.note.contains("not allowed") {
+        let burned = run(tool, [talkie], ["language": "en-US"]).first
+        check(burned?.failed == true && burned?.note == titles.note, "where speech cannot be written out, it fails plainly: \(burned?.note ?? "")")
+        print("     NOT CHECKED: speech cannot be recognised here, so none was burned in")
+        return
+    }
+    let shown = cues(titles?.text ?? "")
+    let made = watch(tool, [talkie], ["language": "en-US"])
+    guard let file = made.outputs.first?.file, !shown.isEmpty else {
+        check(false, "with no subtitle file the speech is written out and burned in: \(made.outputs.first?.note ?? "")")
+        return
+    }
+    print("     heard: \(shown.map { "\(Script.stamp($0.start)) \($0.rows.joined(separator: " / "))" }.joined(separator: "; ")); note \"\(made.outputs[0].note)\"")
+    check(made.outputs[0].note == "\(shown.count) \(shown.count == 1 ? "subtitle" : "subtitles"), written out from the speech" && file.lastPathComponent == "talkie-words.mov" && made.left == ["talkie-words.mov"],
+          "with no subtitle file, the speech in the video is written out and burned in")
+    let middle = (shown[0].start + min(shown[0].end, playingTime(talkie))) / 2
+    let read = wordsSeen(frame(file, at: middle))
+    print("     read back at \(String(format: "%.2f", middle)) s: \(read.replacingOccurrences(of: "\n", with: " / "))")
+    check(bare(read) == bare(shown[0].rows.joined(separator: " ")) && bare(read).contains("quick brown fox"), "the words on the picture are the words spoken then")
+    print("     sound \(inside(file).sound) \(inside(file).soundBytes) bytes from \(inside(talkie).sound) \(inside(talkie).soundBytes); progress \(made.reports.prefix(6).map { String(format: "%.2f", $0) }) and \(made.reports.count - 6) more")
+    // The voice's samples do not end on a tick of the film's own clock, which counts in six-hundredths
+    // of a second, so the last fraction of a tick is not taken: at most 37 samples here.
+    check(inside(file).sound == inside(talkie).sound && abs(inside(file).soundBytes - inside(talkie).soundBytes) <= 148 && made.reports == made.reports.sorted() && made.reports.last == 1 && made.reports.contains { $0 > 0.05 && $0 < 0.4 } && made.reports.contains { $0 > 0.45 && $0 < 0.95 },
+          "the sound is carried over as it is, to the last tick of the film's clock, and progress climbs through the listening and the drawing")
+    let welsh = run(tool, [talkie], ["language": "cy-GB"]).first
+    check(welsh?.failed == true && welsh?.note == "This Mac cannot write out speech in Welsh (United Kingdom).", "a language that cannot be done on this Mac fails plainly: \(welsh?.note ?? "")")
+    let hum = Clip.make("hum-words.mp4", seconds: 3)
+    let none = run(tool, [hum], ["language": "en-US"]).first
+    check(none?.failed == true && none?.note == "No speech in English (United States) could be made out in this video. Add a subtitle file instead.", "a video with no speech in it fails plainly: \(none?.note ?? "")")
 }

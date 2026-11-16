@@ -12,12 +12,15 @@ enum MediaShelf {
         RotateVideo(),
         MergeVideos(),
         MuteVideo(),
+        ReplaceAudio(),
         ExtractAudio(),
         Transcribe(),
+        BurnSubtitles(),
         ChangeSpeed(),
         VideoFrames(),
         GIFToVideo(),
         ConvertAudio(),
         TrimAudio(),
+        MediaInfo(),
     ]
 }

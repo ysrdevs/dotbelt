@@ -431,6 +431,7 @@ func checkHardware() {
     }
     checkLargeFiles()
     checkSpeak()
+    checkRecorder()
 }
 
 // MARK: Large Files
@@ -976,4 +977,138 @@ private func checkDiskSpeed() {
     check(swept != nil && inside(littered) == [other.lastPathComponent] && inside(other) == ["readme.txt"], "a test file left by a run that was cut short is removed by the next run there, and a folder that only shares the name is left alone")
     check(DiskSpeed.short(2847.3) == "2847" && DiskSpeed.short(94.56) == "94.6" && DiskSpeed.short(7.251) == "7.25" && DiskSpeed.sizes.map(\.name) == ["256 MB", "1 GB", "4 GB"]
         && DiskSpeed.sizes.map(\.bytes) == [256_000_000, 1_000_000_000, 4_000_000_000], "speeds are written short, and the sizes on offer are 256 MB, 1 GB and 4 GB")
+// MARK: Record Audio
+
+/// Sound as a microphone hands it over: a note of `pitch`, in pieces of 1,024 samples, each timed
+/// from `start` on. `whole` gives whole numbers of 16 bits instead of fractions.
+private func handedOver(seconds: Double, rate: Double, channels: Int, pitch: Double, start: Double, whole: Bool = false, level: Double = 0.4) -> [CMSampleBuffer] {
+    let each = whole ? 2 : 4
+    var layout = AudioStreamBasicDescription(
+        mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: (whole ? kAudioFormatFlagIsSignedInteger : kAudioFormatFlagIsFloat) | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: UInt32(each * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(each * channels),
+        mChannelsPerFrame: UInt32(channels), mBitsPerChannel: UInt32(each * 8), mReserved: 0
+    )
+    var format: CMAudioFormatDescription?
+    CMAudioFormatDescriptionCreate(
+        allocator: kCFAllocatorDefault, asbd: &layout, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil,
+        formatDescriptionOut: &format
+    )
+    guard let format else { return [] }
+    let total = Int(seconds * rate), first = CMTime(seconds: start, preferredTimescale: CMTimeScale(rate))
+    var pieces: [CMSampleBuffer] = [], done = 0
+    while done < total {
+        let count = min(1024, total - done)
+        var bytes = [UInt8](repeating: 0, count: count * channels * each)
+        bytes.withUnsafeMutableBytes { raw in
+            for index in 0..<count {
+                let value = sin(Double(done + index) * 2 * .pi * pitch / rate) * level
+                for channel in 0..<channels {
+                    let at = (index * channels + channel) * each
+                    if whole { raw.storeBytes(of: Int16(value * 32767), toByteOffset: at, as: Int16.self) } else { raw.storeBytes(of: Float(value), toByteOffset: at, as: Float.self) }
+                }
+            }
+        }
+        var block: CMBlockBuffer?, piece: CMSampleBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes.count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+            offsetToData: 0, dataLength: bytes.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        )
+        guard let block else { break }
+        CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes.count)
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: count,
+            presentationTimeStamp: first + CMTime(value: CMTimeValue(done), timescale: CMTimeScale(rate)), packetDescriptions: nil, sampleBufferOut: &piece
+        )
+        guard let piece else { break }
+        pieces.append(piece)
+        done += count
+    }
+    return pieces
+}
+
+func checkRecorder() {
+    section("Record Audio")
+    let files = FileManager.default
+    let folder = scratch.appendingPathComponent("recorded", isDirectory: true)
+    /// What a sound file holds: how it is stored, its rate and channels, how loud it is, and the note
+    /// it plays, counted from how often its wave swings from low to high.
+    func heard(_ url: URL) -> (kind: UInt32, rate: Double, channels: Int, level: Double, pitch: Double) {
+        guard let file = try? AVAudioFile(forReading: url), let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil, let data = buffer.floatChannelData
+        else { return (0, 0, 0, 0, 0) }
+        let samples = UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))
+        var squares = 0.0, swings = 0, low = false
+        for sample in samples {
+            squares += Double(sample * sample)
+            if sample < -0.05 { low = true } else if sample > 0.05, low { low = false; swings += 1 }
+        }
+        let kind = file.fileFormat.settings[AVFormatIDKey] as? UInt32 ?? 0
+        return (kind, file.fileFormat.sampleRate, Int(file.fileFormat.channelCount), (squares / Double(max(samples.count, 1))).squareRoot(), Double(swings) / (Double(samples.count) / file.processingFormat.sampleRate))
+    }
+
+    // Names and the clock.
+    let zone = TimeZone(identifier: "America/Winnipeg")!, moment = Date(timeIntervalSince1970: 1_794_800_412)
+    check(Recorder.name(at: moment, in: zone) == "Audio 2026-11-15 22.40.12", "a recording is named after the moment it began: \(Recorder.name(at: moment, in: zone))")
+    let place = Recorder.place(in: folder, at: moment, in: zone)
+    try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? Data("taken".utf8).write(to: place)
+    let next = Recorder.place(in: folder, at: moment, in: zone)
+    try? Data("taken".utf8).write(to: next)
+    check(place.lastPathComponent == "Audio 2026-11-15 22.40.12.m4a" && next.lastPathComponent == "Audio 2026-11-15 22.40.12 2.m4a"
+        && Recorder.place(in: folder, at: moment, in: zone).lastPathComponent == "Audio 2026-11-15 22.40.12 3.m4a" && place.deletingLastPathComponent().path == folder.path,
+          "it goes in the folder given, as an M4A, and never takes the name of a file that is there")
+
+    // Sound handed over is written into an M4A, and the clock counts what has gone in.
+    let file = Recorder.place(in: folder, at: Date(timeIntervalSince1970: 1_794_800_500), in: zone)
+    let tape = Recorder.Tape(to: file)
+    // A microphone's clock does not start at nought: these pieces are timed from 12,345 seconds on.
+    let pieces = handedOver(seconds: 3, rate: 44100, channels: 1, pitch: 440, start: 12345.678)
+    check(pieces.count == 130 && tape.seconds == 0 && Recording.clock(tape.seconds) == "0:00" && !files.fileExists(atPath: file.path), "before anything is handed over the clock reads 0:00 and there is no file")
+    var readings: [Double] = []
+    for (index, piece) in pieces.enumerated() {
+        tape.add(piece)
+        if index == 43 || index == 86 { readings.append(tape.seconds) }
+    }
+    check(readings.count == 2 && abs(readings[0] - 44.0 * 1024 / 44100) < 0.001 && abs(readings[1] - 87.0 * 1024 / 44100) < 0.001 && abs(tape.seconds - 3) < 0.001 && Recording.clock(tape.seconds) == "0:03",
+          "the clock counts the sound as it goes in: \(readings.map { String(format: "%.2f", $0) }), then \(Recording.clock(tape.seconds))")
+    let length = tape.finish()
+    let made = heard(file)
+    print(String(format: "     %@: %.3f s, %@, plays %.3f s, rate %.0f, %d channel, level %.3f, note %.1f", file.lastPathComponent, length ?? -1, Bytes.text(file.bytes), playingTime(file), made.rate, made.channels, made.level, made.pitch))
+    check(length.map { abs($0 - 3) < 0.001 } == true && abs(playingTime(file) - 3) < 0.03 && hasSound(file), "finished, the file plays for as long as the clock said")
+    check(made.kind == kAudioFormatMPEG4AAC && made.rate == 44100 && made.channels == 1 && abs(made.pitch - 440) < 3 && abs(made.level - 0.283) < 0.03, "it is an M4A of AAC holding the very note handed over, as loud as it was")
+    check(!tape.add(pieces[0]) && abs(playingTime(file) - 3) < 0.03, "nothing more is taken once it is finished")
+
+    // Other microphones: two channels, 48,000 samples a second, whole numbers, and a slow one.
+    func record(_ name: String, seconds: Double, rate: Double, channels: Int, pitch: Double, whole: Bool = false) -> (file: URL, length: Double?) {
+        let file = folder.appendingPathComponent(name)
+        try? files.removeItem(at: file)
+        let tape = Recorder.Tape(to: file)
+        for piece in handedOver(seconds: seconds, rate: rate, channels: channels, pitch: pitch, start: 5, whole: whole) { tape.add(piece) }
+        return (file, tape.finish())
+    }
+    let stereo = record("stereo.m4a", seconds: 2, rate: 48000, channels: 2, pitch: 660, whole: true), wide = heard(stereo.file)
+    check(stereo.length.map { abs($0 - 2) < 0.001 } == true && wide.rate == 48000 && wide.channels == 2 && abs(wide.pitch - 660) < 3 && abs(playingTime(stereo.file) - 2) < 0.03,
+          "two channels at 48,000 samples a second, as whole numbers, are saved as they came")
+    let slow = record("headset.m4a", seconds: 2, rate: 16000, channels: 1, pitch: 330), thin = heard(slow.file)
+    print(String(format: "     a 16,000 a second microphone: saved at %.0f, plays %.3f s, note %.1f", thin.rate, playingTime(slow.file), thin.pitch))
+    check(slow.length.map { abs($0 - 2) < 0.001 } == true && thin.rate == 44100 && abs(thin.pitch - 330) < 3 && abs(playingTime(slow.file) - 2) < 0.03, "a headset's slower sound is brought to a rate AAC is at home with, at the same pitch and length")
+    let forms = [Recorder.form(rate: 44100, channels: 1), Recorder.form(rate: 96000, channels: 2), Recorder.form(rate: 8000, channels: 6)]
+    check(forms.map { $0[AVSampleRateKey] as? Int } == [44100, 48000, 44100] && forms.map { $0[AVNumberOfChannelsKey] as? Int } == [1, 2, 2] && forms.map { $0[AVEncoderBitRateKey] as? Int } == [96000, 192_000, 192_000],
+          "one channel is saved at 96 kbps and two at 192, never more than two")
+
+    // Nothing handed over, and a place that cannot be written to.
+    let empty = folder.appendingPathComponent("empty.m4a"), none = Recorder.Tape(to: empty)
+    check(none.finish() == nil && !files.fileExists(atPath: empty.path) && none.seconds == 0, "with nothing handed over, no file is made")
+    let blocked = Recorder.Tape(to: place)
+    let refused = blocked.add(pieces[0])
+    check(!refused && blocked.failed && blocked.finish() == nil && (try? String(contentsOf: place, encoding: .utf8)) == "taken", "a file that is already there is never written over")
+
+    // How loud a take was, for drawing it.
+    check(Recorder.share(Levels.floor) == 0 && Recorder.share(0) == 1 && Recorder.share(-30) == 0.5 && Recorder.share(-200) == 0 && Recorder.share(6) == 1, "loudness becomes a height: nothing at the floor, half way at minus 30 decibels, full at the top")
+    let take = [0.1, 0.9, 0.2, 0.2, 0.5, 0.4]
+    let three = Recorder.bars(take, 3)
+    check(three.count == 3 && abs(three[0] - 0.9) < 1e-9 && abs(three[1] - 0.36) < 1e-9 && abs(three[2] - 0.81) < 1e-9 && Recorder.bars(take, 6) == take
+        && Recorder.bars([0.3, 0.6], 4) == [0.3, 0.3, 0.6, 0.6] && Recorder.bars([], 3) == [0, 0, 0] && Recorder.bars([0, 0], 3) == [0, 0, 0] && Recorder.bars(take, 0).isEmpty,
+          "a take's loudness is spread over as many bars as there is room for: each the usual loudness of its stretch, the tallest as tall as the loudest moment")
 }

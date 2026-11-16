@@ -33,6 +33,7 @@ enum ScreensShelf {
             id: "record-screen", name: "Record Screen", summary: "Record a screen, a window or an app as a video.",
             group: .media, symbol: "record.circle", words: ["capture", "screencast", "video", "recording", "demo"]
         )),
+        ScreenTool(info: Recorder.info),
         ScreenTool(info: ToolInfo(
             id: "keep-awake", name: "Keep Awake", summary: "Stop this Mac from sleeping for as long as you choose.",
             group: .mac, symbol: "cup.and.saucer.fill", words: ["caffeine", "sleep", "screen", "insomnia", "amphetamine"]

@@ -57,6 +57,7 @@ enum Screens {
         case "eject-disks": DisksScreen()
         case "disk-speed": DiskSpeedScreen()
         case "record-screen": RecordScreen()
+        case "record-audio": RecordAudioScreen()
         case "keyboard-test": KeyboardScreen()
         case "display-test": DisplayScreen()
         case "camera-mic-check": CameraScreen()
