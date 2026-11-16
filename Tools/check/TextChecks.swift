@@ -294,4 +294,5129 @@ func checkText() {
         if !bad.isEmpty { print("     " + bad.prefix(5).joined(separator: "\n     ")) }
         check(bad.isEmpty, "\(runs) runs on odd text, with every setting: no crash, statuses that fit, counts that agree, lines neither lost nor made")
     }
+
+    checkFindReplace()
+    checkMarkdown()
+    checkMarkdownByChance()
+}
+
+/// The stretches of a result that are marked.
+private func marked(_ result: TextResult) -> [String] {
+    result.marks.map { (result.text as NSString).substring(with: $0.range) }
+}
+
+private func checkFindReplace() {
+    let tool = FindReplace()
+    func swap(_ text: String, _ find: String, _ new: String = "", _ changes: [String: String] = [:]) -> TextResult {
+        run(tool, ["text": text, "find": find, "replace": new], changes)
+    }
+
+    let plain = swap("The cat sat on the mat. THE END", "the", "a")
+    check(plain.text == "a cat sat on a mat. a END" && plain.status == "3 REPLACED" && marked(plain) == ["a", "a", "a"] && plain.marks.allSatisfy { $0.kind == .added }, "Find & Replace swaps every find whatever its capitals, counts them, and marks what was put in")
+    let exact = swap("The cat sat on the mat. THE END", "the", "a", ["case": "yes"])
+    check(exact.text == "The cat sat on a mat. THE END" && exact.status == "1 REPLACED", "with capitals matched, only the same spelling is found")
+    let words = swap("cat concat cats Cat's cat_1 (cat)", "cat", "dog", ["words": "yes"])
+    check(words.text == "dog concat cats dog's cat_1 (dog)" && words.status == "3 REPLACED", "whole words only leaves concat, cats and cat_1 alone")
+    check(swap("costs $5 or $50, or US$5", "$5", "$6", ["words": "yes"]).text == "costs $6 or $50, or US$5", "a whole word may start with a sign")
+    check(swap("a.b axb a+b", "a.b", "[$1\\n]").text == "[$1\\n] axb a+b", "without the pattern switch, signs in the find and in the replacement are plain text")
+    let groups = swap("2026-11-15 and 1999-01-31", "(\\d+)-(\\d+)-(\\d+)", "$3/$2/$1", ["pattern": "yes"])
+    check(groups.text == "15/11/2026 and 31/01/1999" && groups.status == "2 REPLACED" && marked(groups) == ["15/11/2026", "31/01/1999"], "with a pattern, what its groups caught can be used in the replacement")
+    check(swap("one, two,three", ",\\s*", "\\n", ["pattern": "yes"]).text == "one\ntwo\nthree" && swap("a\tb", "\\t", "\\t\\\\", ["pattern": "yes"]).text == "a\t\\b" && swap("5 apples", "(\\d+)", "\\$$1", ["pattern": "yes"]).text == "$5 apples", "in a pattern's replacement \\n is a line break, \\\\ a backslash and \\$ a dollar sign")
+    check(swap("a\nb\nc", "^", "> ", ["pattern": "yes"]).text == "> a\n> b\n> c" && swap("x  \ny \n", " +$", "", ["pattern": "yes"]).text == "x\ny\n", "^ and $ of a pattern work at every line")
+    check(swap("Tom tom TOM", "t(o)m", "<$1>", ["pattern": "yes"]).text == "<o> <o> <O>" && swap("Tom tom TOM", "t(o)m", "<$1>", ["pattern": "yes", "case": "yes"]).text == "Tom <o> TOM" && swap("atom tom", "t.m", "x", ["pattern": "yes", "words": "yes"]).text == "atom x", "capitals and whole words apply to patterns too")
+    let gone = swap("a  b   c", " +", "", ["pattern": "yes"])
+    check(gone.text == "abc" && gone.status == "2 REMOVED" && gone.marks.isEmpty, "an empty replacement removes what is found, and says so")
+    let accents = swap("\u{1F600} café \u{1F600} CAFÉ\r\nÉté", "é", "E")
+    check(accents.text == "\u{1F600} cafE \u{1F600} CAFE\r\nEtE" && marked(accents) == ["E", "E", "E", "E"] && accents.status == "4 REPLACED", "accents are found whatever their capitals, and marks land right after emoji and Windows line breaks")
+    let missing = swap("hello", "xyz", "q")
+    check(missing.status == "NO MATCHES" && missing.text == "hello" && !missing.failed && swap("hello", "", "q").text == "hello" && swap("", "a", "b").text.isEmpty && swap("", "a", "b").status.isEmpty, "nothing found, or nothing to find, leaves the text as it is; nothing in gives nothing out")
+
+    let bad = swap("some text", "(abc", "x", ["pattern": "yes"])
+    check(bad.failed && bad.status == "BAD PATTERN" && bad.text == "This pattern cannot be used. The ( at position 1 is never closed with ).", "a bad pattern is a plain failure that says what is wrong")
+    check(swap("some text", "a)(b", "x", ["pattern": "yes", "words": "yes"]).failed && swap("", "*a", "", ["pattern": "yes"]).text.hasSuffix("The * at position 1 has nothing before it to repeat.") && swap("x", "a{3,1}", "", ["pattern": "yes"]).text.hasSuffix("In {3,1} the first number is larger than the second."), "so are a)(b with whole words on, *a before there is any text, and a{3,1}")
+    check(!swap("(abc", "(abc", "x").failed && swap("(abc *a", "(abc", "x").text == "x *a", "the same signs are fine when the find is not a pattern")
+    let noGroup = swap("abc", "(b)", "$2", ["pattern": "yes"])
+    check(noGroup.failed && noGroup.status == "NO GROUP 2" && noGroup.text.contains("only 1 group"), "a replacement that asks for a group the pattern lacks is a plain failure")
+
+    var runaway = TextResult()
+    let took = seconds { runaway = run(FindReplace(patience: 0.5), ["text": String(repeating: "a", count: 40) + "!", "find": "(a+)+$", "replace": "x"], ["pattern": "yes"]) }
+    print("     a runaway pattern was stopped after \(String(format: "%.2f", took)) s: \(runaway.status)")
+    check(runaway.failed && runaway.status == "TOOK TOO LONG" && took < 3, "a pattern that would take for ever is stopped and said to take too long")
+    let long = String(repeating: "the quick brown fox jumps over the lazy dog\n", count: 24_000)
+    var many = TextResult(), shaped = TextResult()
+    let tookMany = seconds { many = swap(long, "FOX", "cat") }
+    let tookShaped = seconds { shaped = swap(long, "\\b(\\w)(\\w*) dog$", "$2$1", ["pattern": "yes"]) }
+    print("     \(Bytes.text(Int64(long.utf8.count))) replaced in \(String(format: "%.2f", tookMany)) s, and by pattern in \(String(format: "%.2f", tookShaped)) s")
+    check(many.status == "24,000 REPLACED" && many.text == long.replacingOccurrences(of: "fox", with: "cat") && many.marks.count == 10_000 && tookMany < 3, "a megabyte is searched and replaced in good time; only the first replacements are marked")
+    check(shaped.status == "24,000 REPLACED" && shaped.text.hasPrefix("the quick brown fox jumps over the azyl\nthe quick") && tookShaped < 3, "and by a pattern with groups, line by line")
+}
+
+private func checkMarkdown() {
+    let tool = Markdown()
+    func html(_ text: String) -> String { run(tool, ["text": text]).text }
+    /// Examples written the way the specification writes them: the Markdown, a line with a full stop,
+    /// the HTML. Here → stands for a tab, ␣ for a space that would otherwise be lost and ⍽ for one that does not break.
+    func differing(_ examples: String) -> (count: Int, wrong: [String]) {
+        func real(_ text: String) -> String {
+            text.replacingOccurrences(of: "→", with: "\t").replacingOccurrences(of: "␣", with: " ").replacingOccurrences(of: "⍽", with: "\u{A0}")
+        }
+        var count = 0, wrong: [String] = []
+        for example in examples.components(separatedBy: "\n////\n") {
+            let parts = (example + "\n").components(separatedBy: "\n.\n")
+            var wanted = parts.count > 1 ? parts[1] : ""
+            while wanted.hasSuffix("\n") { wanted.removeLast() }
+            count += 1
+            let made = html(real(parts[0]))
+            if made != real(wanted) { wrong.append("\(parts[0])\n     -- should be\n\(wanted)\n     -- is\n\(made)") }
+        }
+        return (count, wrong)
+    }
+
+    let spec = differing(commonMarkExamples)
+    if !spec.wrong.isEmpty { print("     " + spec.wrong.prefix(5).joined(separator: "\n     ")) }
+    print("     \(spec.count - spec.wrong.count) of \(spec.count) examples from the CommonMark specification give exactly its HTML")
+    check(spec.wrong.isEmpty && spec.count == 648, "Markdown gives the specification's own HTML for all \(spec.count) of its examples tried here")
+    let hub = differing(gitHubExamples)
+    if !hub.wrong.isEmpty { print("     " + hub.wrong.prefix(5).joined(separator: "\n     ")) }
+    check(hub.wrong.isEmpty && hub.count == 29, "and for \(hub.count) examples of GitHub's additions: tables with alignment, task lists, strike-through and bare links")
+
+    // Three examples of the specification come out differently, on purpose.
+    check(html("https://example.com") == "<p><a href=\"https://example.com\">https://example.com</a></p>" && html("< https://foo.bar >") == "<p>&lt; <a href=\"https://foo.bar\">https://foo.bar</a> &gt;</p>", "unlike the specification, and like GitHub, a bare address becomes a link")
+    check(html("&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;") == "<p>\u{A0} &amp; © Æ Ď\n¾ &amp;HilbertSpace; &amp;DifferentialD;\n&amp;ClockwiseContourIntegral; &amp;ngE;</p>", "the common entities are read; the rarest of HTML5's names stay as typed")
+
+    let page = """
+    Dotkit *notes* & <more>
+    =======================
+
+    ## Lists
+
+    1. First
+    2. Second
+       - nested **bold** and ~~gone~~
+       - [x] done
+    3. Third
+
+    > A quote,
+    > > and a quote inside it.
+
+    ```swift
+    let a = 1 < 2 && true
+    ```
+
+        indented <code>
+
+    Line one\\
+    line two with `code`, a [link](https://example.com/?a=1&b=2 "Title") and ![a picture](pic.png).
+    See <https://dotkit.app> or [the docs][docs].
+
+    ---
+
+    | Name | Size |
+    |:-----|-----:|
+    | a\\*b | 12 |
+
+    [docs]: /docs/ 'Docs'
+    """
+    let made = run(tool, ["text": page])
+    print("     " + made.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(made.text == """
+    <h1>Dotkit <em>notes</em> &amp; <more></h1>
+    <h2>Lists</h2>
+    <ol>
+    <li>First</li>
+    <li>Second
+    <ul>
+    <li>nested <strong>bold</strong> and <del>gone</del></li>
+    <li><input checked="" disabled="" type="checkbox"> done</li>
+    </ul>
+    </li>
+    <li>Third</li>
+    </ol>
+    <blockquote>
+    <p>A quote,</p>
+    <blockquote>
+    <p>and a quote inside it.</p>
+    </blockquote>
+    </blockquote>
+    <pre><code class="language-swift">let a = 1 &lt; 2 &amp;&amp; true
+    </code></pre>
+    <pre><code>indented &lt;code&gt;
+    </code></pre>
+    <p>Line one<br />
+    line two with <code>code</code>, a <a href="https://example.com/?a=1&amp;b=2" title="Title">link</a> and <img src="pic.png" alt="a picture" />.
+    See <a href="https://dotkit.app">https://dotkit.app</a> or <a href="/docs/" title="Docs">the docs</a>.</p>
+    <hr />
+    <table>
+    <thead>
+    <tr>
+    <th align="left">Name</th>
+    <th align="right">Size</th>
+    </tr>
+    </thead>
+    <tbody>
+    <tr>
+    <td align="left">a*b</td>
+    <td align="right">12</td>
+    </tr>
+    </tbody>
+    </table>
+    """ && made.status == "HTML · 40 LINES" && !made.failed, "a page with headings of both kinds, lists, quotes, code, links, a picture, a rule and a table comes out whole")
+
+    check(html("5 < 6 & \"so\" > 'on'") == "<p>5 &lt; 6 &amp; &quot;so&quot; &gt; 'on'</p>" && html("`<b>` and\n\n    <i>&amp;") == "<p><code>&lt;b&gt;</code> and</p>\n<pre><code>&lt;i&gt;&amp;amp;\n</code></pre>", "text and code are escaped")
+    check(html("[x](<a\"b> \"t<i>\")") == "<p><a href=\"a%22b\" title=\"t&lt;i&gt;\">x</a></p>" && html("![a \"b\" < c](p.png)") == "<p><img src=\"p.png\" alt=\"a &quot;b&quot; &lt; c\" /></p>", "and so is what goes inside a link or a picture")
+    check(html("<div class=\"note\">\n<b>kept</b> *as typed*\n</div>\n\nA <span onclick=\"x()\">span</span> too.") == "<div class=\"note\">\n<b>kept</b> *as typed*\n</div>\n<p>A <span onclick=\"x()\">span</span> too.</p>", "HTML written in the Markdown is kept as it is")
+
+    let whole = run(tool, ["text": "Intro\n\n# A *fine* day & <more\n\nText."], ["as": "page"])
+    check(whole.text.hasPrefix("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">") && whole.text.contains("<title>A fine day &amp; &lt;more</title>") && whole.text.contains("<style>\nbody {") && whole.text.hasSuffix("<body>\n<p>Intro</p>\n<h1>A <em>fine</em> day &amp; &lt;more</h1>\n<p>Text.</p>\n</body>\n</html>") && whole.status.hasPrefix("PAGE · ") && whole.status.hasSuffix(" LINES"), "as a page it is wrapped in a whole page with a stylesheet, titled by its first heading")
+    check(run(tool, ["text": "no heading"], ["as": "page"]).text.contains("<title>Untitled</title>"), "a page with no heading is called Untitled")
+    check(html("a\r\n\r\n- b\r\n- c\r\n") == html("a\n\n- b\n- c\n") && html("\u{FEFF}# Hi") == "<h1>Hi</h1>" && html("a\u{0}b") == "<p>a\u{FFFD}b</p>", "Windows line breaks, a byte order mark and a zero byte are handled")
+    check(html("").isEmpty && run(tool, ["text": " \n\t\n"]).status.isEmpty && run(tool, ["text": "[only]: /a"]).status == "HTML · 0 LINES", "nothing in gives nothing out")
+
+    // Text built to be slow or deep must still come out, in good time.
+    let traps: [(String, String)] = [
+        ("5,000 quotes inside each other", String(repeating: "> ", count: 5000) + "deep"),
+        ("5,000 lists inside each other", String(repeating: "- ", count: 5000) + "deep"),
+        ("20,000 emphasis marks never closed", String(repeating: "*a ", count: 20_000)),
+        ("20,000 emphasis marks inside each other", String(repeating: "*a ", count: 10_000) + String(repeating: " a*", count: 10_000)),
+        ("20,000 open brackets", String(repeating: "[", count: 20_000) + "a" + String(repeating: "]", count: 20_000)),
+        ("10,000 links inside pictures", String(repeating: "![", count: 10_000) + "a" + String(repeating: "](b)", count: 10_000)),
+        ("20,000 runs of backticks never closed", (1...200).map { String(repeating: "`", count: $0) + " " }.joined() + String(repeating: "`` ` ", count: 10_000)),
+        ("20,000 comments never closed", "x " + String(repeating: "<!-- a ", count: 20_000)),
+        ("20,000 tags never closed", String(repeating: "<a b=\"", count: 20_000)),
+        ("a table of 20,000 rows", "|a|b|\n|-|-|\n" + String(repeating: "|1|*2*|\n", count: 20_000)),
+        ("100,000 line breaks", String(repeating: "a\n\n", count: 50_000)),
+    ]
+    var slowest = 0.0, slow: [String] = []
+    for (name, text) in traps {
+        var out = ""
+        let took = seconds { out = html(text) }
+        slowest = max(slowest, took)
+        if took > 3 || out.isEmpty { slow.append("\(name): \(String(format: "%.2f", took)) s") }
+    }
+    print("     \(traps.count) texts built to be slow or deep: the slowest took \(String(format: "%.2f", slowest)) s")
+    check(slow.isEmpty, "quotes, lists, emphasis and brackets thousands deep, and thousands of things never closed, all come out in good time")
+    check(html(String(repeating: "> ", count: 5000) + "deep").components(separatedBy: "<blockquote>").count == 101 && html(String(repeating: "*a ", count: 2000) + String(repeating: " a*", count: 2000)).components(separatedBy: "<em>").count == 2001, "quotes nest a hundred deep and no deeper; emphasis as deep as it is written")
+
+    let piece = "## Part\n\nSome *text* with a [link](https://example.com/a?b=1&c=2), `code` and **strong words** in it,\nover two lines.\n\n- one\n- two\n  - three\n\n> quoted\n\n```\ncode <here>\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+    let long = String(repeating: piece, count: 1_000_000 / piece.utf8.count + 1)
+    var big = TextResult()
+    let took = seconds { big = run(tool, ["text": long]) }
+    let parts = long.utf8.count / piece.utf8.count
+    print("     \(Bytes.text(Int64(long.utf8.count))) of Markdown made into \(Bytes.text(Int64(big.text.utf8.count))) of HTML in \(String(format: "%.2f", took)) s")
+    check(big.text.components(separatedBy: "<h2>Part</h2>").count == parts + 1 && big.text.components(separatedBy: "<td>2</td>").count == parts + 1 && big.text.hasSuffix("</tbody>\n</table>") && took < 5, "a megabyte of Markdown is turned into HTML in good time")
+}
+
+/// Examples from the CommonMark specification (version 0.31.2), written as it writes them: the Markdown,
+/// a line with a full stop, then the HTML. Here → stands for a tab, ␣ for a space at the end of a line and
+/// ⍽ for a space that does not break.
+private let commonMarkExamples = ####"""
+→foo→baz→→bim
+.
+<pre><code>foo→baz→→bim
+</code></pre>
+////
+  →foo→baz→→bim
+.
+<pre><code>foo→baz→→bim
+</code></pre>
+////
+    a→a
+    ὐ→a
+.
+<pre><code>a→a
+ὐ→a
+</code></pre>
+////
+  - foo
+
+→bar
+.
+<ul>
+<li>
+<p>foo</p>
+<p>bar</p>
+</li>
+</ul>
+////
+- foo
+
+→→bar
+.
+<ul>
+<li>
+<p>foo</p>
+<pre><code>  bar
+</code></pre>
+</li>
+</ul>
+////
+>→→foo
+.
+<blockquote>
+<pre><code>  foo
+</code></pre>
+</blockquote>
+////
+-→→foo
+.
+<ul>
+<li>
+<pre><code>  foo
+</code></pre>
+</li>
+</ul>
+////
+    foo
+→bar
+.
+<pre><code>foo
+bar
+</code></pre>
+////
+ - foo
+   - bar
+→ - baz
+.
+<ul>
+<li>foo
+<ul>
+<li>bar
+<ul>
+<li>baz</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+////
+#→Foo
+.
+<h1>Foo</h1>
+////
+*→*→*→
+.
+<hr />
+////
+\!\"\#\$\%\&\'\(\)\*\+\,\-\.\/\:\;\<\=\>\?\@\[\\\]\^\_\`\{\|\}\~
+.
+<p>!&quot;#$%&amp;'()*+,-./:;&lt;=&gt;?@[\]^_`{|}~</p>
+////
+\→\A\a\ \3\φ\«
+.
+<p>\→\A\a\ \3\φ\«</p>
+////
+\*not emphasized*
+\<br/> not a tag
+\[not a link](/foo)
+\`not code`
+1\. not a list
+\* not a list
+\# not a heading
+\[foo]: /url "not a reference"
+\&ouml; not a character entity
+.
+<p>*not emphasized*
+&lt;br/&gt; not a tag
+[not a link](/foo)
+`not code`
+1. not a list
+* not a list
+# not a heading
+[foo]: /url &quot;not a reference&quot;
+&amp;ouml; not a character entity</p>
+////
+\\*emphasis*
+.
+<p>\<em>emphasis</em></p>
+////
+foo\
+bar
+.
+<p>foo<br />
+bar</p>
+////
+`` \[\` ``
+.
+<p><code>\[\`</code></p>
+////
+    \[\]
+.
+<pre><code>\[\]
+</code></pre>
+////
+~~~
+\[\]
+~~~
+.
+<pre><code>\[\]
+</code></pre>
+////
+<https://example.com?find=\*>
+.
+<p><a href="https://example.com?find=%5C*">https://example.com?find=\*</a></p>
+////
+<a href="/bar\/)">
+.
+<a href="/bar\/)">
+////
+[foo](/bar\* "ti\*tle")
+.
+<p><a href="/bar*" title="ti*tle">foo</a></p>
+////
+[foo]
+
+[foo]: /bar\* "ti\*tle"
+.
+<p><a href="/bar*" title="ti*tle">foo</a></p>
+////
+``` foo\+bar
+foo
+```
+.
+<pre><code class="language-foo+bar">foo
+</code></pre>
+////
+&#35; &#1234; &#992; &#0;
+.
+<p># Ӓ Ϡ �</p>
+////
+&#X22; &#XD06; &#xcab;
+.
+<p>&quot; ആ ಫ</p>
+////
+&nbsp &x; &#; &#x;
+&#87654321;
+&#abcdef0;
+&ThisIsNotDefined; &hi?;
+.
+<p>&amp;nbsp &amp;x; &amp;#; &amp;#x;
+&amp;#87654321;
+&amp;#abcdef0;
+&amp;ThisIsNotDefined; &amp;hi?;</p>
+////
+&copy
+.
+<p>&amp;copy</p>
+////
+&MadeUpEntity;
+.
+<p>&amp;MadeUpEntity;</p>
+////
+<a href="&ouml;&ouml;.html">
+.
+<a href="&ouml;&ouml;.html">
+////
+[foo](/f&ouml;&ouml; "f&ouml;&ouml;")
+.
+<p><a href="/f%C3%B6%C3%B6" title="föö">foo</a></p>
+////
+[foo]
+
+[foo]: /f&ouml;&ouml; "f&ouml;&ouml;"
+.
+<p><a href="/f%C3%B6%C3%B6" title="föö">foo</a></p>
+////
+``` f&ouml;&ouml;
+foo
+```
+.
+<pre><code class="language-föö">foo
+</code></pre>
+////
+`f&ouml;&ouml;`
+.
+<p><code>f&amp;ouml;&amp;ouml;</code></p>
+////
+    f&ouml;f&ouml;
+.
+<pre><code>f&amp;ouml;f&amp;ouml;
+</code></pre>
+////
+&#42;foo&#42;
+*foo*
+.
+<p>*foo*
+<em>foo</em></p>
+////
+&#42; foo
+
+* foo
+.
+<p>* foo</p>
+<ul>
+<li>foo</li>
+</ul>
+////
+foo&#10;&#10;bar
+.
+<p>foo
+
+bar</p>
+////
+&#9;foo
+.
+<p>→foo</p>
+////
+[a](url &quot;tit&quot;)
+.
+<p>[a](url &quot;tit&quot;)</p>
+////
+- `one
+- two`
+.
+<ul>
+<li>`one</li>
+<li>two`</li>
+</ul>
+////
+***
+---
+___
+.
+<hr />
+<hr />
+<hr />
+////
++++
+.
+<p>+++</p>
+////
+===
+.
+<p>===</p>
+////
+--
+**
+__
+.
+<p>--
+**
+__</p>
+////
+ ***
+  ***
+   ***
+.
+<hr />
+<hr />
+<hr />
+////
+    ***
+.
+<pre><code>***
+</code></pre>
+////
+Foo
+    ***
+.
+<p>Foo
+***</p>
+////
+_____________________________________
+.
+<hr />
+////
+ - - -
+.
+<hr />
+////
+ **  * ** * ** * **
+.
+<hr />
+////
+-     -      -      -
+.
+<hr />
+////
+- - - -␣␣␣␣
+.
+<hr />
+////
+_ _ _ _ a
+
+a------
+
+---a---
+.
+<p>_ _ _ _ a</p>
+<p>a------</p>
+<p>---a---</p>
+////
+ *-*
+.
+<p><em>-</em></p>
+////
+- foo
+***
+- bar
+.
+<ul>
+<li>foo</li>
+</ul>
+<hr />
+<ul>
+<li>bar</li>
+</ul>
+////
+Foo
+***
+bar
+.
+<p>Foo</p>
+<hr />
+<p>bar</p>
+////
+Foo
+---
+bar
+.
+<h2>Foo</h2>
+<p>bar</p>
+////
+* Foo
+* * *
+* Bar
+.
+<ul>
+<li>Foo</li>
+</ul>
+<hr />
+<ul>
+<li>Bar</li>
+</ul>
+////
+- Foo
+- * * *
+.
+<ul>
+<li>Foo</li>
+<li>
+<hr />
+</li>
+</ul>
+////
+# foo
+## foo
+### foo
+#### foo
+##### foo
+###### foo
+.
+<h1>foo</h1>
+<h2>foo</h2>
+<h3>foo</h3>
+<h4>foo</h4>
+<h5>foo</h5>
+<h6>foo</h6>
+////
+####### foo
+.
+<p>####### foo</p>
+////
+#5 bolt
+
+#hashtag
+.
+<p>#5 bolt</p>
+<p>#hashtag</p>
+////
+\## foo
+.
+<p>## foo</p>
+////
+# foo *bar* \*baz\*
+.
+<h1>foo <em>bar</em> *baz*</h1>
+////
+#                  foo␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣␣
+.
+<h1>foo</h1>
+////
+ ### foo
+  ## foo
+   # foo
+.
+<h3>foo</h3>
+<h2>foo</h2>
+<h1>foo</h1>
+////
+    # foo
+.
+<pre><code># foo
+</code></pre>
+////
+foo
+    # bar
+.
+<p>foo
+# bar</p>
+////
+## foo ##
+  ###   bar    ###
+.
+<h2>foo</h2>
+<h3>bar</h3>
+////
+# foo ##################################
+##### foo ##
+.
+<h1>foo</h1>
+<h5>foo</h5>
+////
+### foo ###␣␣␣␣␣
+.
+<h3>foo</h3>
+////
+### foo ### b
+.
+<h3>foo ### b</h3>
+////
+# foo#
+.
+<h1>foo#</h1>
+////
+### foo \###
+## foo #\##
+# foo \#
+.
+<h3>foo ###</h3>
+<h2>foo ###</h2>
+<h1>foo #</h1>
+////
+****
+## foo
+****
+.
+<hr />
+<h2>foo</h2>
+<hr />
+////
+Foo bar
+# baz
+Bar foo
+.
+<p>Foo bar</p>
+<h1>baz</h1>
+<p>Bar foo</p>
+////
+##␣
+#
+### ###
+.
+<h2></h2>
+<h1></h1>
+<h3></h3>
+////
+Foo *bar*
+=========
+
+Foo *bar*
+---------
+.
+<h1>Foo <em>bar</em></h1>
+<h2>Foo <em>bar</em></h2>
+////
+Foo *bar
+baz*
+====
+.
+<h1>Foo <em>bar
+baz</em></h1>
+////
+  Foo *bar
+baz*→
+====
+.
+<h1>Foo <em>bar
+baz</em></h1>
+////
+Foo
+-------------------------
+
+Foo
+=
+.
+<h2>Foo</h2>
+<h1>Foo</h1>
+////
+   Foo
+---
+
+  Foo
+-----
+
+  Foo
+  ===
+.
+<h2>Foo</h2>
+<h2>Foo</h2>
+<h1>Foo</h1>
+////
+    Foo
+    ---
+
+    Foo
+---
+.
+<pre><code>Foo
+---
+
+Foo
+</code></pre>
+<hr />
+////
+Foo
+   ----␣␣␣␣␣␣
+.
+<h2>Foo</h2>
+////
+Foo
+    ---
+.
+<p>Foo
+---</p>
+////
+Foo
+= =
+
+Foo
+--- -
+.
+<p>Foo
+= =</p>
+<p>Foo</p>
+<hr />
+////
+Foo␣␣
+-----
+.
+<h2>Foo</h2>
+////
+Foo\
+----
+.
+<h2>Foo\</h2>
+////
+`Foo
+----
+`
+
+<a title="a lot
+---
+of dashes"/>
+.
+<h2>`Foo</h2>
+<p>`</p>
+<h2>&lt;a title=&quot;a lot</h2>
+<p>of dashes&quot;/&gt;</p>
+////
+> Foo
+---
+.
+<blockquote>
+<p>Foo</p>
+</blockquote>
+<hr />
+////
+> foo
+bar
+===
+.
+<blockquote>
+<p>foo
+bar
+===</p>
+</blockquote>
+////
+- Foo
+---
+.
+<ul>
+<li>Foo</li>
+</ul>
+<hr />
+////
+Foo
+Bar
+---
+.
+<h2>Foo
+Bar</h2>
+////
+---
+Foo
+---
+Bar
+---
+Baz
+.
+<hr />
+<h2>Foo</h2>
+<h2>Bar</h2>
+<p>Baz</p>
+////
+
+====
+.
+<p>====</p>
+////
+---
+---
+.
+<hr />
+<hr />
+////
+- foo
+-----
+.
+<ul>
+<li>foo</li>
+</ul>
+<hr />
+////
+    foo
+---
+.
+<pre><code>foo
+</code></pre>
+<hr />
+////
+> foo
+-----
+.
+<blockquote>
+<p>foo</p>
+</blockquote>
+<hr />
+////
+\> foo
+------
+.
+<h2>&gt; foo</h2>
+////
+Foo
+
+bar
+---
+baz
+.
+<p>Foo</p>
+<h2>bar</h2>
+<p>baz</p>
+////
+Foo
+bar
+
+---
+
+baz
+.
+<p>Foo
+bar</p>
+<hr />
+<p>baz</p>
+////
+Foo
+bar
+* * *
+baz
+.
+<p>Foo
+bar</p>
+<hr />
+<p>baz</p>
+////
+Foo
+bar
+\---
+baz
+.
+<p>Foo
+bar
+---
+baz</p>
+////
+    a simple
+      indented code block
+.
+<pre><code>a simple
+  indented code block
+</code></pre>
+////
+  - foo
+
+    bar
+.
+<ul>
+<li>
+<p>foo</p>
+<p>bar</p>
+</li>
+</ul>
+////
+1.  foo
+
+    - bar
+.
+<ol>
+<li>
+<p>foo</p>
+<ul>
+<li>bar</li>
+</ul>
+</li>
+</ol>
+////
+    <a/>
+    *hi*
+
+    - one
+.
+<pre><code>&lt;a/&gt;
+*hi*
+
+- one
+</code></pre>
+////
+    chunk1
+
+    chunk2
+␣␣
+␣
+␣
+    chunk3
+.
+<pre><code>chunk1
+
+chunk2
+
+
+
+chunk3
+</code></pre>
+////
+    chunk1
+␣␣␣␣␣␣
+      chunk2
+.
+<pre><code>chunk1
+␣␣
+  chunk2
+</code></pre>
+////
+Foo
+    bar
+.
+<p>Foo
+bar</p>
+////
+    foo
+bar
+.
+<pre><code>foo
+</code></pre>
+<p>bar</p>
+////
+# Heading
+    foo
+Heading
+------
+    foo
+----
+.
+<h1>Heading</h1>
+<pre><code>foo
+</code></pre>
+<h2>Heading</h2>
+<pre><code>foo
+</code></pre>
+<hr />
+////
+        foo
+    bar
+.
+<pre><code>    foo
+bar
+</code></pre>
+////
+
+␣␣␣␣
+    foo
+␣␣␣␣
+
+.
+<pre><code>foo
+</code></pre>
+////
+    foo␣␣
+.
+<pre><code>foo␣␣
+</code></pre>
+////
+```
+<
+ >
+```
+.
+<pre><code>&lt;
+ &gt;
+</code></pre>
+////
+~~~
+<
+ >
+~~~
+.
+<pre><code>&lt;
+ &gt;
+</code></pre>
+////
+``
+foo
+``
+.
+<p><code>foo</code></p>
+////
+```
+aaa
+~~~
+```
+.
+<pre><code>aaa
+~~~
+</code></pre>
+////
+~~~
+aaa
+```
+~~~
+.
+<pre><code>aaa
+```
+</code></pre>
+////
+````
+aaa
+```
+``````
+.
+<pre><code>aaa
+```
+</code></pre>
+////
+~~~~
+aaa
+~~~
+~~~~
+.
+<pre><code>aaa
+~~~
+</code></pre>
+////
+```
+.
+<pre><code></code></pre>
+////
+`````
+
+```
+aaa
+.
+<pre><code>
+```
+aaa
+</code></pre>
+////
+> ```
+> aaa
+
+bbb
+.
+<blockquote>
+<pre><code>aaa
+</code></pre>
+</blockquote>
+<p>bbb</p>
+////
+```
+
+␣␣
+```
+.
+<pre><code>
+␣␣
+</code></pre>
+////
+```
+```
+.
+<pre><code></code></pre>
+////
+ ```
+ aaa
+aaa
+```
+.
+<pre><code>aaa
+aaa
+</code></pre>
+////
+  ```
+aaa
+  aaa
+aaa
+  ```
+.
+<pre><code>aaa
+aaa
+aaa
+</code></pre>
+////
+   ```
+   aaa
+    aaa
+  aaa
+   ```
+.
+<pre><code>aaa
+ aaa
+aaa
+</code></pre>
+////
+    ```
+    aaa
+    ```
+.
+<pre><code>```
+aaa
+```
+</code></pre>
+////
+```
+aaa
+  ```
+.
+<pre><code>aaa
+</code></pre>
+////
+   ```
+aaa
+  ```
+.
+<pre><code>aaa
+</code></pre>
+////
+```
+aaa
+    ```
+.
+<pre><code>aaa
+    ```
+</code></pre>
+////
+``` ```
+aaa
+.
+<p><code> </code>
+aaa</p>
+////
+~~~~~~
+aaa
+~~~ ~~
+.
+<pre><code>aaa
+~~~ ~~
+</code></pre>
+////
+foo
+```
+bar
+```
+baz
+.
+<p>foo</p>
+<pre><code>bar
+</code></pre>
+<p>baz</p>
+////
+foo
+---
+~~~
+bar
+~~~
+# baz
+.
+<h2>foo</h2>
+<pre><code>bar
+</code></pre>
+<h1>baz</h1>
+////
+```ruby
+def foo(x)
+  return 3
+end
+```
+.
+<pre><code class="language-ruby">def foo(x)
+  return 3
+end
+</code></pre>
+////
+~~~~    ruby startline=3 $%@#$
+def foo(x)
+  return 3
+end
+~~~~~~~
+.
+<pre><code class="language-ruby">def foo(x)
+  return 3
+end
+</code></pre>
+////
+````;
+````
+.
+<pre><code class="language-;"></code></pre>
+////
+``` aa ```
+foo
+.
+<p><code>aa</code>
+foo</p>
+////
+~~~ aa ``` ~~~
+foo
+~~~
+.
+<pre><code class="language-aa">foo
+</code></pre>
+////
+```
+``` aaa
+```
+.
+<pre><code>``` aaa
+</code></pre>
+////
+<table><tr><td>
+<pre>
+**Hello**,
+
+_world_.
+</pre>
+</td></tr></table>
+.
+<table><tr><td>
+<pre>
+**Hello**,
+<p><em>world</em>.
+</pre></p>
+</td></tr></table>
+////
+<table>
+  <tr>
+    <td>
+           hi
+    </td>
+  </tr>
+</table>
+
+okay.
+.
+<table>
+  <tr>
+    <td>
+           hi
+    </td>
+  </tr>
+</table>
+<p>okay.</p>
+////
+ <div>
+  *hello*
+         <foo><a>
+.
+ <div>
+  *hello*
+         <foo><a>
+////
+</div>
+*foo*
+.
+</div>
+*foo*
+////
+<DIV CLASS="foo">
+
+*Markdown*
+
+</DIV>
+.
+<DIV CLASS="foo">
+<p><em>Markdown</em></p>
+</DIV>
+////
+<div id="foo"
+  class="bar">
+</div>
+.
+<div id="foo"
+  class="bar">
+</div>
+////
+<div id="foo" class="bar
+  baz">
+</div>
+.
+<div id="foo" class="bar
+  baz">
+</div>
+////
+<div>
+*foo*
+
+*bar*
+.
+<div>
+*foo*
+<p><em>bar</em></p>
+////
+<div id="foo"
+*hi*
+.
+<div id="foo"
+*hi*
+////
+<div class
+foo
+.
+<div class
+foo
+////
+<div *???-&&&-<---
+*foo*
+.
+<div *???-&&&-<---
+*foo*
+////
+<div><a href="bar">*foo*</a></div>
+.
+<div><a href="bar">*foo*</a></div>
+////
+<table><tr><td>
+foo
+</td></tr></table>
+.
+<table><tr><td>
+foo
+</td></tr></table>
+////
+<div></div>
+``` c
+int x = 33;
+```
+.
+<div></div>
+``` c
+int x = 33;
+```
+////
+<a href="foo">
+*bar*
+</a>
+.
+<a href="foo">
+*bar*
+</a>
+////
+<Warning>
+*bar*
+</Warning>
+.
+<Warning>
+*bar*
+</Warning>
+////
+<i class="foo">
+*bar*
+</i>
+.
+<i class="foo">
+*bar*
+</i>
+////
+</ins>
+*bar*
+.
+</ins>
+*bar*
+////
+<del>
+*foo*
+</del>
+.
+<del>
+*foo*
+</del>
+////
+<del>
+
+*foo*
+
+</del>
+.
+<del>
+<p><em>foo</em></p>
+</del>
+////
+<del>*foo*</del>
+.
+<p><del><em>foo</em></del></p>
+////
+<pre language="haskell"><code>
+import Text.HTML.TagSoup
+
+main :: IO ()
+main = print $ parseTags tags
+</code></pre>
+okay
+.
+<pre language="haskell"><code>
+import Text.HTML.TagSoup
+
+main :: IO ()
+main = print $ parseTags tags
+</code></pre>
+<p>okay</p>
+////
+<script type="text/javascript">
+// JavaScript example
+
+document.getElementById("demo").innerHTML = "Hello JavaScript!";
+</script>
+okay
+.
+<script type="text/javascript">
+// JavaScript example
+
+document.getElementById("demo").innerHTML = "Hello JavaScript!";
+</script>
+<p>okay</p>
+////
+<style
+  type="text/css">
+h1 {color:red;}
+
+p {color:blue;}
+</style>
+okay
+.
+<style
+  type="text/css">
+h1 {color:red;}
+
+p {color:blue;}
+</style>
+<p>okay</p>
+////
+<style
+  type="text/css">
+
+foo
+.
+<style
+  type="text/css">
+
+foo
+////
+> <div>
+> foo
+
+bar
+.
+<blockquote>
+<div>
+foo
+</blockquote>
+<p>bar</p>
+////
+- <div>
+- foo
+.
+<ul>
+<li>
+<div>
+</li>
+<li>foo</li>
+</ul>
+////
+<style>p{color:red;}</style>
+*foo*
+.
+<style>p{color:red;}</style>
+<p><em>foo</em></p>
+////
+<!-- foo -->*bar*
+*baz*
+.
+<!-- foo -->*bar*
+<p><em>baz</em></p>
+////
+<script>
+foo
+</script>1. *bar*
+.
+<script>
+foo
+</script>1. *bar*
+////
+<!-- Foo
+
+bar
+   baz -->
+okay
+.
+<!-- Foo
+
+bar
+   baz -->
+<p>okay</p>
+////
+<?php
+
+  echo '>';
+
+?>
+okay
+.
+<?php
+
+  echo '>';
+
+?>
+<p>okay</p>
+////
+<!DOCTYPE html>
+.
+<!DOCTYPE html>
+////
+<![CDATA[
+function matchwo(a,b)
+{
+  if (a < b && a < 0) then {
+    return 1;
+
+  } else {
+
+    return 0;
+  }
+}
+]]>
+okay
+.
+<![CDATA[
+function matchwo(a,b)
+{
+  if (a < b && a < 0) then {
+    return 1;
+
+  } else {
+
+    return 0;
+  }
+}
+]]>
+<p>okay</p>
+////
+  <!-- foo -->
+
+    <!-- foo -->
+.
+  <!-- foo -->
+<pre><code>&lt;!-- foo --&gt;
+</code></pre>
+////
+  <div>
+
+    <div>
+.
+  <div>
+<pre><code>&lt;div&gt;
+</code></pre>
+////
+Foo
+<div>
+bar
+</div>
+.
+<p>Foo</p>
+<div>
+bar
+</div>
+////
+<div>
+bar
+</div>
+*foo*
+.
+<div>
+bar
+</div>
+*foo*
+////
+Foo
+<a href="bar">
+baz
+.
+<p>Foo
+<a href="bar">
+baz</p>
+////
+<div>
+
+*Emphasized* text.
+
+</div>
+.
+<div>
+<p><em>Emphasized</em> text.</p>
+</div>
+////
+<div>
+*Emphasized* text.
+</div>
+.
+<div>
+*Emphasized* text.
+</div>
+////
+<table>
+
+<tr>
+
+<td>
+Hi
+</td>
+
+</tr>
+
+</table>
+.
+<table>
+<tr>
+<td>
+Hi
+</td>
+</tr>
+</table>
+////
+<table>
+
+  <tr>
+
+    <td>
+      Hi
+    </td>
+
+  </tr>
+
+</table>
+.
+<table>
+  <tr>
+<pre><code>&lt;td&gt;
+  Hi
+&lt;/td&gt;
+</code></pre>
+  </tr>
+</table>
+////
+[foo]: /url "title"
+
+[foo]
+.
+<p><a href="/url" title="title">foo</a></p>
+////
+   [foo]:␣
+      /url␣␣
+           'the title'␣␣
+
+[foo]
+.
+<p><a href="/url" title="the title">foo</a></p>
+////
+[Foo*bar\]]:my_(url) 'title (with parens)'
+
+[Foo*bar\]]
+.
+<p><a href="my_(url)" title="title (with parens)">Foo*bar]</a></p>
+////
+[Foo bar]:
+<my url>
+'title'
+
+[Foo bar]
+.
+<p><a href="my%20url" title="title">Foo bar</a></p>
+////
+[foo]: /url '
+title
+line1
+line2
+'
+
+[foo]
+.
+<p><a href="/url" title="
+title
+line1
+line2
+">foo</a></p>
+////
+[foo]: /url 'title
+
+with blank line'
+
+[foo]
+.
+<p>[foo]: /url 'title</p>
+<p>with blank line'</p>
+<p>[foo]</p>
+////
+[foo]:
+/url
+
+[foo]
+.
+<p><a href="/url">foo</a></p>
+////
+[foo]:
+
+[foo]
+.
+<p>[foo]:</p>
+<p>[foo]</p>
+////
+[foo]: <>
+
+[foo]
+.
+<p><a href="">foo</a></p>
+////
+[foo]: <bar>(baz)
+
+[foo]
+.
+<p>[foo]: <bar>(baz)</p>
+<p>[foo]</p>
+////
+[foo]: /url\bar\*baz "foo\"bar\baz"
+
+[foo]
+.
+<p><a href="/url%5Cbar*baz" title="foo&quot;bar\baz">foo</a></p>
+////
+[foo]
+
+[foo]: url
+.
+<p><a href="url">foo</a></p>
+////
+[foo]
+
+[foo]: first
+[foo]: second
+.
+<p><a href="first">foo</a></p>
+////
+[FOO]: /url
+
+[Foo]
+.
+<p><a href="/url">Foo</a></p>
+////
+[ΑΓΩ]: /φου
+
+[αγω]
+.
+<p><a href="/%CF%86%CE%BF%CF%85">αγω</a></p>
+////
+[foo]: /url
+.
+////
+[
+foo
+]: /url
+bar
+.
+<p>bar</p>
+////
+[foo]: /url "title" ok
+.
+<p>[foo]: /url &quot;title&quot; ok</p>
+////
+[foo]: /url
+"title" ok
+.
+<p>&quot;title&quot; ok</p>
+////
+    [foo]: /url "title"
+
+[foo]
+.
+<pre><code>[foo]: /url &quot;title&quot;
+</code></pre>
+<p>[foo]</p>
+////
+```
+[foo]: /url
+```
+
+[foo]
+.
+<pre><code>[foo]: /url
+</code></pre>
+<p>[foo]</p>
+////
+Foo
+[bar]: /baz
+
+[bar]
+.
+<p>Foo
+[bar]: /baz</p>
+<p>[bar]</p>
+////
+# [Foo]
+[foo]: /url
+> bar
+.
+<h1><a href="/url">Foo</a></h1>
+<blockquote>
+<p>bar</p>
+</blockquote>
+////
+[foo]: /url
+bar
+===
+[foo]
+.
+<h1>bar</h1>
+<p><a href="/url">foo</a></p>
+////
+[foo]: /url
+===
+[foo]
+.
+<p>===
+<a href="/url">foo</a></p>
+////
+[foo]: /foo-url "foo"
+[bar]: /bar-url
+  "bar"
+[baz]: /baz-url
+
+[foo],
+[bar],
+[baz]
+.
+<p><a href="/foo-url" title="foo">foo</a>,
+<a href="/bar-url" title="bar">bar</a>,
+<a href="/baz-url">baz</a></p>
+////
+[foo]
+
+> [foo]: /url
+.
+<p><a href="/url">foo</a></p>
+<blockquote>
+</blockquote>
+////
+aaa
+
+bbb
+.
+<p>aaa</p>
+<p>bbb</p>
+////
+aaa
+bbb
+
+ccc
+ddd
+.
+<p>aaa
+bbb</p>
+<p>ccc
+ddd</p>
+////
+aaa
+
+
+bbb
+.
+<p>aaa</p>
+<p>bbb</p>
+////
+  aaa
+ bbb
+.
+<p>aaa
+bbb</p>
+////
+aaa
+             bbb
+                                       ccc
+.
+<p>aaa
+bbb
+ccc</p>
+////
+   aaa
+bbb
+.
+<p>aaa
+bbb</p>
+////
+    aaa
+bbb
+.
+<pre><code>aaa
+</code></pre>
+<p>bbb</p>
+////
+aaa␣␣␣␣␣
+bbb␣␣␣␣␣
+.
+<p>aaa<br />
+bbb</p>
+////
+␣␣
+
+aaa
+␣␣
+
+# aaa
+
+␣␣
+.
+<p>aaa</p>
+<h1>aaa</h1>
+////
+> # Foo
+> bar
+> baz
+.
+<blockquote>
+<h1>Foo</h1>
+<p>bar
+baz</p>
+</blockquote>
+////
+># Foo
+>bar
+> baz
+.
+<blockquote>
+<h1>Foo</h1>
+<p>bar
+baz</p>
+</blockquote>
+////
+   > # Foo
+   > bar
+ > baz
+.
+<blockquote>
+<h1>Foo</h1>
+<p>bar
+baz</p>
+</blockquote>
+////
+    > # Foo
+    > bar
+    > baz
+.
+<pre><code>&gt; # Foo
+&gt; bar
+&gt; baz
+</code></pre>
+////
+> # Foo
+> bar
+baz
+.
+<blockquote>
+<h1>Foo</h1>
+<p>bar
+baz</p>
+</blockquote>
+////
+> bar
+baz
+> foo
+.
+<blockquote>
+<p>bar
+baz
+foo</p>
+</blockquote>
+////
+> foo
+---
+.
+<blockquote>
+<p>foo</p>
+</blockquote>
+<hr />
+////
+> - foo
+- bar
+.
+<blockquote>
+<ul>
+<li>foo</li>
+</ul>
+</blockquote>
+<ul>
+<li>bar</li>
+</ul>
+////
+>     foo
+    bar
+.
+<blockquote>
+<pre><code>foo
+</code></pre>
+</blockquote>
+<pre><code>bar
+</code></pre>
+////
+> ```
+foo
+```
+.
+<blockquote>
+<pre><code></code></pre>
+</blockquote>
+<p>foo</p>
+<pre><code></code></pre>
+////
+> foo
+    - bar
+.
+<blockquote>
+<p>foo
+- bar</p>
+</blockquote>
+////
+>
+.
+<blockquote>
+</blockquote>
+////
+>
+>␣␣
+>␣
+.
+<blockquote>
+</blockquote>
+////
+>
+> foo
+>␣␣
+.
+<blockquote>
+<p>foo</p>
+</blockquote>
+////
+> foo
+
+> bar
+.
+<blockquote>
+<p>foo</p>
+</blockquote>
+<blockquote>
+<p>bar</p>
+</blockquote>
+////
+> foo
+> bar
+.
+<blockquote>
+<p>foo
+bar</p>
+</blockquote>
+////
+> foo
+>
+> bar
+.
+<blockquote>
+<p>foo</p>
+<p>bar</p>
+</blockquote>
+////
+foo
+> bar
+.
+<p>foo</p>
+<blockquote>
+<p>bar</p>
+</blockquote>
+////
+> aaa
+***
+> bbb
+.
+<blockquote>
+<p>aaa</p>
+</blockquote>
+<hr />
+<blockquote>
+<p>bbb</p>
+</blockquote>
+////
+> bar
+baz
+.
+<blockquote>
+<p>bar
+baz</p>
+</blockquote>
+////
+> bar
+
+baz
+.
+<blockquote>
+<p>bar</p>
+</blockquote>
+<p>baz</p>
+////
+> bar
+>
+baz
+.
+<blockquote>
+<p>bar</p>
+</blockquote>
+<p>baz</p>
+////
+> > > foo
+bar
+.
+<blockquote>
+<blockquote>
+<blockquote>
+<p>foo
+bar</p>
+</blockquote>
+</blockquote>
+</blockquote>
+////
+>>> foo
+> bar
+>>baz
+.
+<blockquote>
+<blockquote>
+<blockquote>
+<p>foo
+bar
+baz</p>
+</blockquote>
+</blockquote>
+</blockquote>
+////
+>     code
+
+>    not code
+.
+<blockquote>
+<pre><code>code
+</code></pre>
+</blockquote>
+<blockquote>
+<p>not code</p>
+</blockquote>
+////
+A paragraph
+with two lines.
+
+    indented code
+
+> A block quote.
+.
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+////
+1.  A paragraph
+    with two lines.
+
+        indented code
+
+    > A block quote.
+.
+<ol>
+<li>
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+</li>
+</ol>
+////
+- one
+
+ two
+.
+<ul>
+<li>one</li>
+</ul>
+<p>two</p>
+////
+- one
+
+  two
+.
+<ul>
+<li>
+<p>one</p>
+<p>two</p>
+</li>
+</ul>
+////
+ -    one
+
+     two
+.
+<ul>
+<li>one</li>
+</ul>
+<pre><code> two
+</code></pre>
+////
+ -    one
+
+      two
+.
+<ul>
+<li>
+<p>one</p>
+<p>two</p>
+</li>
+</ul>
+////
+   > > 1.  one
+>>
+>>     two
+.
+<blockquote>
+<blockquote>
+<ol>
+<li>
+<p>one</p>
+<p>two</p>
+</li>
+</ol>
+</blockquote>
+</blockquote>
+////
+>>- one
+>>
+  >  > two
+.
+<blockquote>
+<blockquote>
+<ul>
+<li>one</li>
+</ul>
+<p>two</p>
+</blockquote>
+</blockquote>
+////
+-one
+
+2.two
+.
+<p>-one</p>
+<p>2.two</p>
+////
+- foo
+
+
+  bar
+.
+<ul>
+<li>
+<p>foo</p>
+<p>bar</p>
+</li>
+</ul>
+////
+1.  foo
+
+    ```
+    bar
+    ```
+
+    baz
+
+    > bam
+.
+<ol>
+<li>
+<p>foo</p>
+<pre><code>bar
+</code></pre>
+<p>baz</p>
+<blockquote>
+<p>bam</p>
+</blockquote>
+</li>
+</ol>
+////
+- Foo
+
+      bar
+
+
+      baz
+.
+<ul>
+<li>
+<p>Foo</p>
+<pre><code>bar
+
+
+baz
+</code></pre>
+</li>
+</ul>
+////
+123456789. ok
+.
+<ol start="123456789">
+<li>ok</li>
+</ol>
+////
+1234567890. not ok
+.
+<p>1234567890. not ok</p>
+////
+0. ok
+.
+<ol start="0">
+<li>ok</li>
+</ol>
+////
+003. ok
+.
+<ol start="3">
+<li>ok</li>
+</ol>
+////
+-1. not ok
+.
+<p>-1. not ok</p>
+////
+- foo
+
+      bar
+.
+<ul>
+<li>
+<p>foo</p>
+<pre><code>bar
+</code></pre>
+</li>
+</ul>
+////
+  10.  foo
+
+           bar
+.
+<ol start="10">
+<li>
+<p>foo</p>
+<pre><code>bar
+</code></pre>
+</li>
+</ol>
+////
+    indented code
+
+paragraph
+
+    more code
+.
+<pre><code>indented code
+</code></pre>
+<p>paragraph</p>
+<pre><code>more code
+</code></pre>
+////
+1.     indented code
+
+   paragraph
+
+       more code
+.
+<ol>
+<li>
+<pre><code>indented code
+</code></pre>
+<p>paragraph</p>
+<pre><code>more code
+</code></pre>
+</li>
+</ol>
+////
+1.      indented code
+
+   paragraph
+
+       more code
+.
+<ol>
+<li>
+<pre><code> indented code
+</code></pre>
+<p>paragraph</p>
+<pre><code>more code
+</code></pre>
+</li>
+</ol>
+////
+   foo
+
+bar
+.
+<p>foo</p>
+<p>bar</p>
+////
+-    foo
+
+  bar
+.
+<ul>
+<li>foo</li>
+</ul>
+<p>bar</p>
+////
+-  foo
+
+   bar
+.
+<ul>
+<li>
+<p>foo</p>
+<p>bar</p>
+</li>
+</ul>
+////
+-
+  foo
+-
+  ```
+  bar
+  ```
+-
+      baz
+.
+<ul>
+<li>foo</li>
+<li>
+<pre><code>bar
+</code></pre>
+</li>
+<li>
+<pre><code>baz
+</code></pre>
+</li>
+</ul>
+////
+-␣␣␣
+  foo
+.
+<ul>
+<li>foo</li>
+</ul>
+////
+-
+
+  foo
+.
+<ul>
+<li></li>
+</ul>
+<p>foo</p>
+////
+- foo
+-
+- bar
+.
+<ul>
+<li>foo</li>
+<li></li>
+<li>bar</li>
+</ul>
+////
+- foo
+-␣␣␣
+- bar
+.
+<ul>
+<li>foo</li>
+<li></li>
+<li>bar</li>
+</ul>
+////
+1. foo
+2.
+3. bar
+.
+<ol>
+<li>foo</li>
+<li></li>
+<li>bar</li>
+</ol>
+////
+*
+.
+<ul>
+<li></li>
+</ul>
+////
+foo
+*
+
+foo
+1.
+.
+<p>foo
+*</p>
+<p>foo
+1.</p>
+////
+ 1.  A paragraph
+     with two lines.
+
+         indented code
+
+     > A block quote.
+.
+<ol>
+<li>
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+</li>
+</ol>
+////
+   1.  A paragraph
+       with two lines.
+
+           indented code
+
+       > A block quote.
+.
+<ol>
+<li>
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+</li>
+</ol>
+////
+    1.  A paragraph
+        with two lines.
+
+            indented code
+
+        > A block quote.
+.
+<pre><code>1.  A paragraph
+    with two lines.
+
+        indented code
+
+    &gt; A block quote.
+</code></pre>
+////
+  1.  A paragraph
+with two lines.
+
+          indented code
+
+      > A block quote.
+.
+<ol>
+<li>
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+</li>
+</ol>
+////
+  1.  A paragraph
+    with two lines.
+.
+<ol>
+<li>A paragraph
+with two lines.</li>
+</ol>
+////
+> 1. > Blockquote
+continued here.
+.
+<blockquote>
+<ol>
+<li>
+<blockquote>
+<p>Blockquote
+continued here.</p>
+</blockquote>
+</li>
+</ol>
+</blockquote>
+////
+> 1. > Blockquote
+> continued here.
+.
+<blockquote>
+<ol>
+<li>
+<blockquote>
+<p>Blockquote
+continued here.</p>
+</blockquote>
+</li>
+</ol>
+</blockquote>
+////
+- foo
+  - bar
+    - baz
+      - boo
+.
+<ul>
+<li>foo
+<ul>
+<li>bar
+<ul>
+<li>baz
+<ul>
+<li>boo</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+////
+- foo
+ - bar
+  - baz
+   - boo
+.
+<ul>
+<li>foo</li>
+<li>bar</li>
+<li>baz</li>
+<li>boo</li>
+</ul>
+////
+10) foo
+    - bar
+.
+<ol start="10">
+<li>foo
+<ul>
+<li>bar</li>
+</ul>
+</li>
+</ol>
+////
+10) foo
+   - bar
+.
+<ol start="10">
+<li>foo</li>
+</ol>
+<ul>
+<li>bar</li>
+</ul>
+////
+- - foo
+.
+<ul>
+<li>
+<ul>
+<li>foo</li>
+</ul>
+</li>
+</ul>
+////
+1. - 2. foo
+.
+<ol>
+<li>
+<ul>
+<li>
+<ol start="2">
+<li>foo</li>
+</ol>
+</li>
+</ul>
+</li>
+</ol>
+////
+- # Foo
+- Bar
+  ---
+  baz
+.
+<ul>
+<li>
+<h1>Foo</h1>
+</li>
+<li>
+<h2>Bar</h2>
+baz</li>
+</ul>
+////
+- foo
+- bar
++ baz
+.
+<ul>
+<li>foo</li>
+<li>bar</li>
+</ul>
+<ul>
+<li>baz</li>
+</ul>
+////
+1. foo
+2. bar
+3) baz
+.
+<ol>
+<li>foo</li>
+<li>bar</li>
+</ol>
+<ol start="3">
+<li>baz</li>
+</ol>
+////
+Foo
+- bar
+- baz
+.
+<p>Foo</p>
+<ul>
+<li>bar</li>
+<li>baz</li>
+</ul>
+////
+The number of windows in my house is
+14.  The number of doors is 6.
+.
+<p>The number of windows in my house is
+14.  The number of doors is 6.</p>
+////
+The number of windows in my house is
+1.  The number of doors is 6.
+.
+<p>The number of windows in my house is</p>
+<ol>
+<li>The number of doors is 6.</li>
+</ol>
+////
+- foo
+
+- bar
+
+
+- baz
+.
+<ul>
+<li>
+<p>foo</p>
+</li>
+<li>
+<p>bar</p>
+</li>
+<li>
+<p>baz</p>
+</li>
+</ul>
+////
+- foo
+  - bar
+    - baz
+
+
+      bim
+.
+<ul>
+<li>foo
+<ul>
+<li>bar
+<ul>
+<li>
+<p>baz</p>
+<p>bim</p>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+////
+- foo
+- bar
+
+<!-- -->
+
+- baz
+- bim
+.
+<ul>
+<li>foo</li>
+<li>bar</li>
+</ul>
+<!-- -->
+<ul>
+<li>baz</li>
+<li>bim</li>
+</ul>
+////
+-   foo
+
+    notcode
+
+-   foo
+
+<!-- -->
+
+    code
+.
+<ul>
+<li>
+<p>foo</p>
+<p>notcode</p>
+</li>
+<li>
+<p>foo</p>
+</li>
+</ul>
+<!-- -->
+<pre><code>code
+</code></pre>
+////
+- a
+ - b
+  - c
+   - d
+  - e
+ - f
+- g
+.
+<ul>
+<li>a</li>
+<li>b</li>
+<li>c</li>
+<li>d</li>
+<li>e</li>
+<li>f</li>
+<li>g</li>
+</ul>
+////
+1. a
+
+  2. b
+
+   3. c
+.
+<ol>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+<li>
+<p>c</p>
+</li>
+</ol>
+////
+- a
+ - b
+  - c
+   - d
+    - e
+.
+<ul>
+<li>a</li>
+<li>b</li>
+<li>c</li>
+<li>d
+- e</li>
+</ul>
+////
+1. a
+
+  2. b
+
+    3. c
+.
+<ol>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+</ol>
+<pre><code>3. c
+</code></pre>
+////
+- a
+- b
+
+- c
+.
+<ul>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+<li>
+<p>c</p>
+</li>
+</ul>
+////
+* a
+*
+
+* c
+.
+<ul>
+<li>
+<p>a</p>
+</li>
+<li></li>
+<li>
+<p>c</p>
+</li>
+</ul>
+////
+- a
+- b
+
+  c
+- d
+.
+<ul>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+<p>c</p>
+</li>
+<li>
+<p>d</p>
+</li>
+</ul>
+////
+- a
+- b
+
+  [ref]: /url
+- d
+.
+<ul>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+<li>
+<p>d</p>
+</li>
+</ul>
+////
+- a
+- ```
+  b
+
+
+  ```
+- c
+.
+<ul>
+<li>a</li>
+<li>
+<pre><code>b
+
+
+</code></pre>
+</li>
+<li>c</li>
+</ul>
+////
+- a
+  - b
+
+    c
+- d
+.
+<ul>
+<li>a
+<ul>
+<li>
+<p>b</p>
+<p>c</p>
+</li>
+</ul>
+</li>
+<li>d</li>
+</ul>
+////
+* a
+  > b
+  >
+* c
+.
+<ul>
+<li>a
+<blockquote>
+<p>b</p>
+</blockquote>
+</li>
+<li>c</li>
+</ul>
+////
+- a
+  > b
+  ```
+  c
+  ```
+- d
+.
+<ul>
+<li>a
+<blockquote>
+<p>b</p>
+</blockquote>
+<pre><code>c
+</code></pre>
+</li>
+<li>d</li>
+</ul>
+////
+- a
+.
+<ul>
+<li>a</li>
+</ul>
+////
+- a
+  - b
+.
+<ul>
+<li>a
+<ul>
+<li>b</li>
+</ul>
+</li>
+</ul>
+////
+1. ```
+   foo
+   ```
+
+   bar
+.
+<ol>
+<li>
+<pre><code>foo
+</code></pre>
+<p>bar</p>
+</li>
+</ol>
+////
+* foo
+  * bar
+
+  baz
+.
+<ul>
+<li>
+<p>foo</p>
+<ul>
+<li>bar</li>
+</ul>
+<p>baz</p>
+</li>
+</ul>
+////
+- a
+  - b
+  - c
+
+- d
+  - e
+  - f
+.
+<ul>
+<li>
+<p>a</p>
+<ul>
+<li>b</li>
+<li>c</li>
+</ul>
+</li>
+<li>
+<p>d</p>
+<ul>
+<li>e</li>
+<li>f</li>
+</ul>
+</li>
+</ul>
+////
+`hi`lo`
+.
+<p><code>hi</code>lo`</p>
+////
+`foo`
+.
+<p><code>foo</code></p>
+////
+`` foo ` bar ``
+.
+<p><code>foo ` bar</code></p>
+////
+` `` `
+.
+<p><code>``</code></p>
+////
+`  ``  `
+.
+<p><code> `` </code></p>
+////
+` a`
+.
+<p><code> a</code></p>
+////
+` `
+`  `
+.
+<p><code> </code>
+<code>  </code></p>
+////
+``
+foo
+bar␣␣
+baz
+``
+.
+<p><code>foo bar   baz</code></p>
+////
+``
+foo␣
+``
+.
+<p><code>foo </code></p>
+////
+`foo   bar␣
+baz`
+.
+<p><code>foo   bar  baz</code></p>
+////
+`foo\`bar`
+.
+<p><code>foo\</code>bar`</p>
+////
+``foo`bar``
+.
+<p><code>foo`bar</code></p>
+////
+` foo `` bar `
+.
+<p><code>foo `` bar</code></p>
+////
+*foo`*`
+.
+<p>*foo<code>*</code></p>
+////
+[not a `link](/foo`)
+.
+<p>[not a <code>link](/foo</code>)</p>
+////
+`<a href="`">`
+.
+<p><code>&lt;a href=&quot;</code>&quot;&gt;`</p>
+////
+<a href="`">`
+.
+<p><a href="`">`</p>
+////
+`<https://foo.bar.`baz>`
+.
+<p><code>&lt;https://foo.bar.</code>baz&gt;`</p>
+////
+<https://foo.bar.`baz>`
+.
+<p><a href="https://foo.bar.%60baz">https://foo.bar.`baz</a>`</p>
+////
+```foo``
+.
+<p>```foo``</p>
+////
+`foo
+.
+<p>`foo</p>
+////
+`foo``bar``
+.
+<p>`foo<code>bar</code></p>
+////
+*foo bar*
+.
+<p><em>foo bar</em></p>
+////
+a * foo bar*
+.
+<p>a * foo bar*</p>
+////
+a*"foo"*
+.
+<p>a*&quot;foo&quot;*</p>
+////
+*$*alpha.
+
+*£*bravo.
+
+*€*charlie.
+.
+<p>*$*alpha.</p>
+<p>*£*bravo.</p>
+<p>*€*charlie.</p>
+////
+foo*bar*
+.
+<p>foo<em>bar</em></p>
+////
+5*6*78
+.
+<p>5<em>6</em>78</p>
+////
+_foo bar_
+.
+<p><em>foo bar</em></p>
+////
+_ foo bar_
+.
+<p>_ foo bar_</p>
+////
+a_"foo"_
+.
+<p>a_&quot;foo&quot;_</p>
+////
+foo_bar_
+.
+<p>foo_bar_</p>
+////
+5_6_78
+.
+<p>5_6_78</p>
+////
+пристаням_стремятся_
+.
+<p>пристаням_стремятся_</p>
+////
+aa_"bb"_cc
+.
+<p>aa_&quot;bb&quot;_cc</p>
+////
+foo-_(bar)_
+.
+<p>foo-<em>(bar)</em></p>
+////
+_foo*
+.
+<p>_foo*</p>
+////
+*foo bar *
+.
+<p>*foo bar *</p>
+////
+*foo bar
+*
+.
+<p>*foo bar
+*</p>
+////
+*(*foo)
+.
+<p>*(*foo)</p>
+////
+*(*foo*)*
+.
+<p><em>(<em>foo</em>)</em></p>
+////
+*foo*bar
+.
+<p><em>foo</em>bar</p>
+////
+_foo bar _
+.
+<p>_foo bar _</p>
+////
+_(_foo)
+.
+<p>_(_foo)</p>
+////
+_(_foo_)_
+.
+<p><em>(<em>foo</em>)</em></p>
+////
+_foo_bar
+.
+<p>_foo_bar</p>
+////
+_пристаням_стремятся
+.
+<p>_пристаням_стремятся</p>
+////
+_foo_bar_baz_
+.
+<p><em>foo_bar_baz</em></p>
+////
+_(bar)_.
+.
+<p><em>(bar)</em>.</p>
+////
+**foo bar**
+.
+<p><strong>foo bar</strong></p>
+////
+** foo bar**
+.
+<p>** foo bar**</p>
+////
+a**"foo"**
+.
+<p>a**&quot;foo&quot;**</p>
+////
+foo**bar**
+.
+<p>foo<strong>bar</strong></p>
+////
+__foo bar__
+.
+<p><strong>foo bar</strong></p>
+////
+__ foo bar__
+.
+<p>__ foo bar__</p>
+////
+__
+foo bar__
+.
+<p>__
+foo bar__</p>
+////
+a__"foo"__
+.
+<p>a__&quot;foo&quot;__</p>
+////
+foo__bar__
+.
+<p>foo__bar__</p>
+////
+5__6__78
+.
+<p>5__6__78</p>
+////
+пристаням__стремятся__
+.
+<p>пристаням__стремятся__</p>
+////
+__foo, __bar__, baz__
+.
+<p><strong>foo, <strong>bar</strong>, baz</strong></p>
+////
+foo-__(bar)__
+.
+<p>foo-<strong>(bar)</strong></p>
+////
+**foo bar **
+.
+<p>**foo bar **</p>
+////
+**(**foo)
+.
+<p>**(**foo)</p>
+////
+*(**foo**)*
+.
+<p><em>(<strong>foo</strong>)</em></p>
+////
+**Gomphocarpus (*Gomphocarpus physocarpus*, syn.
+*Asclepias physocarpa*)**
+.
+<p><strong>Gomphocarpus (<em>Gomphocarpus physocarpus</em>, syn.
+<em>Asclepias physocarpa</em>)</strong></p>
+////
+**foo "*bar*" foo**
+.
+<p><strong>foo &quot;<em>bar</em>&quot; foo</strong></p>
+////
+**foo**bar
+.
+<p><strong>foo</strong>bar</p>
+////
+__foo bar __
+.
+<p>__foo bar __</p>
+////
+__(__foo)
+.
+<p>__(__foo)</p>
+////
+_(__foo__)_
+.
+<p><em>(<strong>foo</strong>)</em></p>
+////
+__foo__bar
+.
+<p>__foo__bar</p>
+////
+__пристаням__стремятся
+.
+<p>__пристаням__стремятся</p>
+////
+__foo__bar__baz__
+.
+<p><strong>foo__bar__baz</strong></p>
+////
+__(bar)__.
+.
+<p><strong>(bar)</strong>.</p>
+////
+*foo [bar](/url)*
+.
+<p><em>foo <a href="/url">bar</a></em></p>
+////
+*foo
+bar*
+.
+<p><em>foo
+bar</em></p>
+////
+_foo __bar__ baz_
+.
+<p><em>foo <strong>bar</strong> baz</em></p>
+////
+_foo _bar_ baz_
+.
+<p><em>foo <em>bar</em> baz</em></p>
+////
+__foo_ bar_
+.
+<p><em><em>foo</em> bar</em></p>
+////
+*foo *bar**
+.
+<p><em>foo <em>bar</em></em></p>
+////
+*foo **bar** baz*
+.
+<p><em>foo <strong>bar</strong> baz</em></p>
+////
+*foo**bar**baz*
+.
+<p><em>foo<strong>bar</strong>baz</em></p>
+////
+*foo**bar*
+.
+<p><em>foo**bar</em></p>
+////
+***foo** bar*
+.
+<p><em><strong>foo</strong> bar</em></p>
+////
+*foo **bar***
+.
+<p><em>foo <strong>bar</strong></em></p>
+////
+*foo**bar***
+.
+<p><em>foo<strong>bar</strong></em></p>
+////
+foo***bar***baz
+.
+<p>foo<em><strong>bar</strong></em>baz</p>
+////
+foo******bar*********baz
+.
+<p>foo<strong><strong><strong>bar</strong></strong></strong>***baz</p>
+////
+*foo **bar *baz* bim** bop*
+.
+<p><em>foo <strong>bar <em>baz</em> bim</strong> bop</em></p>
+////
+*foo [*bar*](/url)*
+.
+<p><em>foo <a href="/url"><em>bar</em></a></em></p>
+////
+** is not an empty emphasis
+.
+<p>** is not an empty emphasis</p>
+////
+**** is not an empty strong emphasis
+.
+<p>**** is not an empty strong emphasis</p>
+////
+**foo [bar](/url)**
+.
+<p><strong>foo <a href="/url">bar</a></strong></p>
+////
+**foo
+bar**
+.
+<p><strong>foo
+bar</strong></p>
+////
+__foo _bar_ baz__
+.
+<p><strong>foo <em>bar</em> baz</strong></p>
+////
+__foo __bar__ baz__
+.
+<p><strong>foo <strong>bar</strong> baz</strong></p>
+////
+____foo__ bar__
+.
+<p><strong><strong>foo</strong> bar</strong></p>
+////
+**foo **bar****
+.
+<p><strong>foo <strong>bar</strong></strong></p>
+////
+**foo *bar* baz**
+.
+<p><strong>foo <em>bar</em> baz</strong></p>
+////
+**foo*bar*baz**
+.
+<p><strong>foo<em>bar</em>baz</strong></p>
+////
+***foo* bar**
+.
+<p><strong><em>foo</em> bar</strong></p>
+////
+**foo *bar***
+.
+<p><strong>foo <em>bar</em></strong></p>
+////
+**foo *bar **baz**
+bim* bop**
+.
+<p><strong>foo <em>bar <strong>baz</strong>
+bim</em> bop</strong></p>
+////
+**foo [*bar*](/url)**
+.
+<p><strong>foo <a href="/url"><em>bar</em></a></strong></p>
+////
+__ is not an empty emphasis
+.
+<p>__ is not an empty emphasis</p>
+////
+____ is not an empty strong emphasis
+.
+<p>____ is not an empty strong emphasis</p>
+////
+foo ***
+.
+<p>foo ***</p>
+////
+foo *\**
+.
+<p>foo <em>*</em></p>
+////
+foo *_*
+.
+<p>foo <em>_</em></p>
+////
+foo *****
+.
+<p>foo *****</p>
+////
+foo **\***
+.
+<p>foo <strong>*</strong></p>
+////
+foo **_**
+.
+<p>foo <strong>_</strong></p>
+////
+**foo*
+.
+<p>*<em>foo</em></p>
+////
+*foo**
+.
+<p><em>foo</em>*</p>
+////
+***foo**
+.
+<p>*<strong>foo</strong></p>
+////
+****foo*
+.
+<p>***<em>foo</em></p>
+////
+**foo***
+.
+<p><strong>foo</strong>*</p>
+////
+*foo****
+.
+<p><em>foo</em>***</p>
+////
+foo ___
+.
+<p>foo ___</p>
+////
+foo _\__
+.
+<p>foo <em>_</em></p>
+////
+foo _*_
+.
+<p>foo <em>*</em></p>
+////
+foo _____
+.
+<p>foo _____</p>
+////
+foo __\___
+.
+<p>foo <strong>_</strong></p>
+////
+foo __*__
+.
+<p>foo <strong>*</strong></p>
+////
+__foo_
+.
+<p>_<em>foo</em></p>
+////
+_foo__
+.
+<p><em>foo</em>_</p>
+////
+___foo__
+.
+<p>_<strong>foo</strong></p>
+////
+____foo_
+.
+<p>___<em>foo</em></p>
+////
+__foo___
+.
+<p><strong>foo</strong>_</p>
+////
+_foo____
+.
+<p><em>foo</em>___</p>
+////
+**foo**
+.
+<p><strong>foo</strong></p>
+////
+*_foo_*
+.
+<p><em><em>foo</em></em></p>
+////
+__foo__
+.
+<p><strong>foo</strong></p>
+////
+_*foo*_
+.
+<p><em><em>foo</em></em></p>
+////
+****foo****
+.
+<p><strong><strong>foo</strong></strong></p>
+////
+____foo____
+.
+<p><strong><strong>foo</strong></strong></p>
+////
+******foo******
+.
+<p><strong><strong><strong>foo</strong></strong></strong></p>
+////
+***foo***
+.
+<p><em><strong>foo</strong></em></p>
+////
+_____foo_____
+.
+<p><em><strong><strong>foo</strong></strong></em></p>
+////
+*foo _bar* baz_
+.
+<p><em>foo _bar</em> baz_</p>
+////
+*foo __bar *baz bim__ bam*
+.
+<p><em>foo <strong>bar *baz bim</strong> bam</em></p>
+////
+**foo **bar baz**
+.
+<p>**foo <strong>bar baz</strong></p>
+////
+*foo *bar baz*
+.
+<p>*foo <em>bar baz</em></p>
+////
+*[bar*](/url)
+.
+<p>*<a href="/url">bar*</a></p>
+////
+_foo [bar_](/url)
+.
+<p>_foo <a href="/url">bar_</a></p>
+////
+*<img src="foo" title="*"/>
+.
+<p>*<img src="foo" title="*"/></p>
+////
+**<a href="**">
+.
+<p>**<a href="**"></p>
+////
+__<a href="__">
+.
+<p>__<a href="__"></p>
+////
+*a `*`*
+.
+<p><em>a <code>*</code></em></p>
+////
+_a `_`_
+.
+<p><em>a <code>_</code></em></p>
+////
+**a<https://foo.bar/?q=**>
+.
+<p>**a<a href="https://foo.bar/?q=**">https://foo.bar/?q=**</a></p>
+////
+__a<https://foo.bar/?q=__>
+.
+<p>__a<a href="https://foo.bar/?q=__">https://foo.bar/?q=__</a></p>
+////
+[link](/uri "title")
+.
+<p><a href="/uri" title="title">link</a></p>
+////
+[link](/uri)
+.
+<p><a href="/uri">link</a></p>
+////
+[](./target.md)
+.
+<p><a href="./target.md"></a></p>
+////
+[link]()
+.
+<p><a href="">link</a></p>
+////
+[link](<>)
+.
+<p><a href="">link</a></p>
+////
+[]()
+.
+<p><a href=""></a></p>
+////
+[link](/my uri)
+.
+<p>[link](/my uri)</p>
+////
+[link](</my uri>)
+.
+<p><a href="/my%20uri">link</a></p>
+////
+[link](foo
+bar)
+.
+<p>[link](foo
+bar)</p>
+////
+[link](<foo
+bar>)
+.
+<p>[link](<foo
+bar>)</p>
+////
+[a](<b)c>)
+.
+<p><a href="b)c">a</a></p>
+////
+[link](<foo\>)
+.
+<p>[link](&lt;foo&gt;)</p>
+////
+[a](<b)c
+[a](<b)c>
+[a](<b>c)
+.
+<p>[a](&lt;b)c
+[a](&lt;b)c&gt;
+[a](<b>c)</p>
+////
+[link](\(foo\))
+.
+<p><a href="(foo)">link</a></p>
+////
+[link](foo(and(bar)))
+.
+<p><a href="foo(and(bar))">link</a></p>
+////
+[link](foo(and(bar))
+.
+<p>[link](foo(and(bar))</p>
+////
+[link](foo\(and\(bar\))
+.
+<p><a href="foo(and(bar)">link</a></p>
+////
+[link](<foo(and(bar)>)
+.
+<p><a href="foo(and(bar)">link</a></p>
+////
+[link](foo\)\:)
+.
+<p><a href="foo):">link</a></p>
+////
+[link](#fragment)
+
+[link](https://example.com#fragment)
+
+[link](https://example.com?foo=3#frag)
+.
+<p><a href="#fragment">link</a></p>
+<p><a href="https://example.com#fragment">link</a></p>
+<p><a href="https://example.com?foo=3#frag">link</a></p>
+////
+[link](foo\bar)
+.
+<p><a href="foo%5Cbar">link</a></p>
+////
+[link](foo%20b&auml;)
+.
+<p><a href="foo%20b%C3%A4">link</a></p>
+////
+[link]("title")
+.
+<p><a href="%22title%22">link</a></p>
+////
+[link](/url "title")
+[link](/url 'title')
+[link](/url (title))
+.
+<p><a href="/url" title="title">link</a>
+<a href="/url" title="title">link</a>
+<a href="/url" title="title">link</a></p>
+////
+[link](/url "title \"&quot;")
+.
+<p><a href="/url" title="title &quot;&quot;">link</a></p>
+////
+[link](/url "title "and" title")
+.
+<p>[link](/url &quot;title &quot;and&quot; title&quot;)</p>
+////
+[link](/url 'title "and" title')
+.
+<p><a href="/url" title="title &quot;and&quot; title">link</a></p>
+////
+[link](   /uri
+  "title"  )
+.
+<p><a href="/uri" title="title">link</a></p>
+////
+[link] (/uri)
+.
+<p>[link] (/uri)</p>
+////
+[link [foo [bar]]](/uri)
+.
+<p><a href="/uri">link [foo [bar]]</a></p>
+////
+[link] bar](/uri)
+.
+<p>[link] bar](/uri)</p>
+////
+[link [bar](/uri)
+.
+<p>[link <a href="/uri">bar</a></p>
+////
+[link \[bar](/uri)
+.
+<p><a href="/uri">link [bar</a></p>
+////
+[link *foo **bar** `#`*](/uri)
+.
+<p><a href="/uri">link <em>foo <strong>bar</strong> <code>#</code></em></a></p>
+////
+[![moon](moon.jpg)](/uri)
+.
+<p><a href="/uri"><img src="moon.jpg" alt="moon" /></a></p>
+////
+[foo [bar](/uri)](/uri)
+.
+<p>[foo <a href="/uri">bar</a>](/uri)</p>
+////
+[foo *[bar [baz](/uri)](/uri)*](/uri)
+.
+<p>[foo <em>[bar <a href="/uri">baz</a>](/uri)</em>](/uri)</p>
+////
+![[[foo](uri1)](uri2)](uri3)
+.
+<p><img src="uri3" alt="[foo](uri2)" /></p>
+////
+*[foo*](/uri)
+.
+<p>*<a href="/uri">foo*</a></p>
+////
+[foo *bar](baz*)
+.
+<p><a href="baz*">foo *bar</a></p>
+////
+*foo [bar* baz]
+.
+<p><em>foo [bar</em> baz]</p>
+////
+[foo <bar attr="](baz)">
+.
+<p>[foo <bar attr="](baz)"></p>
+////
+[foo`](/uri)`
+.
+<p>[foo<code>](/uri)</code></p>
+////
+[foo<https://example.com/?search=](uri)>
+.
+<p>[foo<a href="https://example.com/?search=%5D(uri)">https://example.com/?search=](uri)</a></p>
+////
+[foo][bar]
+
+[bar]: /url "title"
+.
+<p><a href="/url" title="title">foo</a></p>
+////
+[link [foo [bar]]][ref]
+
+[ref]: /uri
+.
+<p><a href="/uri">link [foo [bar]]</a></p>
+////
+[link \[bar][ref]
+
+[ref]: /uri
+.
+<p><a href="/uri">link [bar</a></p>
+////
+[link *foo **bar** `#`*][ref]
+
+[ref]: /uri
+.
+<p><a href="/uri">link <em>foo <strong>bar</strong> <code>#</code></em></a></p>
+////
+[![moon](moon.jpg)][ref]
+
+[ref]: /uri
+.
+<p><a href="/uri"><img src="moon.jpg" alt="moon" /></a></p>
+////
+[foo [bar](/uri)][ref]
+
+[ref]: /uri
+.
+<p>[foo <a href="/uri">bar</a>]<a href="/uri">ref</a></p>
+////
+[foo *bar [baz][ref]*][ref]
+
+[ref]: /uri
+.
+<p>[foo <em>bar <a href="/uri">baz</a></em>]<a href="/uri">ref</a></p>
+////
+*[foo*][ref]
+
+[ref]: /uri
+.
+<p>*<a href="/uri">foo*</a></p>
+////
+[foo *bar][ref]*
+
+[ref]: /uri
+.
+<p><a href="/uri">foo *bar</a>*</p>
+////
+[foo <bar attr="][ref]">
+
+[ref]: /uri
+.
+<p>[foo <bar attr="][ref]"></p>
+////
+[foo`][ref]`
+
+[ref]: /uri
+.
+<p>[foo<code>][ref]</code></p>
+////
+[foo<https://example.com/?search=][ref]>
+
+[ref]: /uri
+.
+<p>[foo<a href="https://example.com/?search=%5D%5Bref%5D">https://example.com/?search=][ref]</a></p>
+////
+[foo][BaR]
+
+[bar]: /url "title"
+.
+<p><a href="/url" title="title">foo</a></p>
+////
+[ẞ]
+
+[SS]: /url
+.
+<p><a href="/url">ẞ</a></p>
+////
+[Foo
+  bar]: /url
+
+[Baz][Foo bar]
+.
+<p><a href="/url">Baz</a></p>
+////
+[foo] [bar]
+
+[bar]: /url "title"
+.
+<p>[foo] <a href="/url" title="title">bar</a></p>
+////
+[foo]
+[bar]
+
+[bar]: /url "title"
+.
+<p>[foo]
+<a href="/url" title="title">bar</a></p>
+////
+[foo]: /url1
+
+[foo]: /url2
+
+[bar][foo]
+.
+<p><a href="/url1">bar</a></p>
+////
+[bar][foo\!]
+
+[foo!]: /url
+.
+<p>[bar][foo!]</p>
+////
+[foo][ref[]
+
+[ref[]: /uri
+.
+<p>[foo][ref[]</p>
+<p>[ref[]: /uri</p>
+////
+[foo][ref[bar]]
+
+[ref[bar]]: /uri
+.
+<p>[foo][ref[bar]]</p>
+<p>[ref[bar]]: /uri</p>
+////
+[[[foo]]]
+
+[[[foo]]]: /url
+.
+<p>[[[foo]]]</p>
+<p>[[[foo]]]: /url</p>
+////
+[foo][ref\[]
+
+[ref\[]: /uri
+.
+<p><a href="/uri">foo</a></p>
+////
+[bar\\]: /uri
+
+[bar\\]
+.
+<p><a href="/uri">bar\</a></p>
+////
+[]
+
+[]: /uri
+.
+<p>[]</p>
+<p>[]: /uri</p>
+////
+[
+ ]
+
+[
+ ]: /uri
+.
+<p>[
+]</p>
+<p>[
+]: /uri</p>
+////
+[foo][]
+
+[foo]: /url "title"
+.
+<p><a href="/url" title="title">foo</a></p>
+////
+[*foo* bar][]
+
+[*foo* bar]: /url "title"
+.
+<p><a href="/url" title="title"><em>foo</em> bar</a></p>
+////
+[Foo][]
+
+[foo]: /url "title"
+.
+<p><a href="/url" title="title">Foo</a></p>
+////
+[foo]␣
+[]
+
+[foo]: /url "title"
+.
+<p><a href="/url" title="title">foo</a>
+[]</p>
+////
+[foo]
+
+[foo]: /url "title"
+.
+<p><a href="/url" title="title">foo</a></p>
+////
+[*foo* bar]
+
+[*foo* bar]: /url "title"
+.
+<p><a href="/url" title="title"><em>foo</em> bar</a></p>
+////
+[[*foo* bar]]
+
+[*foo* bar]: /url "title"
+.
+<p>[<a href="/url" title="title"><em>foo</em> bar</a>]</p>
+////
+[[bar [foo]
+
+[foo]: /url
+.
+<p>[[bar <a href="/url">foo</a></p>
+////
+[Foo]
+
+[foo]: /url "title"
+.
+<p><a href="/url" title="title">Foo</a></p>
+////
+[foo] bar
+
+[foo]: /url
+.
+<p><a href="/url">foo</a> bar</p>
+////
+\[foo]
+
+[foo]: /url "title"
+.
+<p>[foo]</p>
+////
+[foo*]: /url
+
+*[foo*]
+.
+<p>*<a href="/url">foo*</a></p>
+////
+[foo][bar]
+
+[foo]: /url1
+[bar]: /url2
+.
+<p><a href="/url2">foo</a></p>
+////
+[foo][]
+
+[foo]: /url1
+.
+<p><a href="/url1">foo</a></p>
+////
+[foo]()
+
+[foo]: /url1
+.
+<p><a href="">foo</a></p>
+////
+[foo](not a link)
+
+[foo]: /url1
+.
+<p><a href="/url1">foo</a>(not a link)</p>
+////
+[foo][bar][baz]
+
+[baz]: /url
+.
+<p>[foo]<a href="/url">bar</a></p>
+////
+[foo][bar][baz]
+
+[baz]: /url1
+[bar]: /url2
+.
+<p><a href="/url2">foo</a><a href="/url1">baz</a></p>
+////
+[foo][bar][baz]
+
+[baz]: /url1
+[foo]: /url2
+.
+<p>[foo]<a href="/url1">bar</a></p>
+////
+![foo](/url "title")
+.
+<p><img src="/url" alt="foo" title="title" /></p>
+////
+![foo *bar*]
+
+[foo *bar*]: train.jpg "train & tracks"
+.
+<p><img src="train.jpg" alt="foo bar" title="train &amp; tracks" /></p>
+////
+![foo ![bar](/url)](/url2)
+.
+<p><img src="/url2" alt="foo bar" /></p>
+////
+![foo [bar](/url)](/url2)
+.
+<p><img src="/url2" alt="foo bar" /></p>
+////
+![foo *bar*][]
+
+[foo *bar*]: train.jpg "train & tracks"
+.
+<p><img src="train.jpg" alt="foo bar" title="train &amp; tracks" /></p>
+////
+![foo *bar*][foobar]
+
+[FOOBAR]: train.jpg "train & tracks"
+.
+<p><img src="train.jpg" alt="foo bar" title="train &amp; tracks" /></p>
+////
+![foo](train.jpg)
+.
+<p><img src="train.jpg" alt="foo" /></p>
+////
+My ![foo bar](/path/to/train.jpg  "title"   )
+.
+<p>My <img src="/path/to/train.jpg" alt="foo bar" title="title" /></p>
+////
+![foo](<url>)
+.
+<p><img src="url" alt="foo" /></p>
+////
+![](/url)
+.
+<p><img src="/url" alt="" /></p>
+////
+![foo][bar]
+
+[bar]: /url
+.
+<p><img src="/url" alt="foo" /></p>
+////
+![foo][bar]
+
+[BAR]: /url
+.
+<p><img src="/url" alt="foo" /></p>
+////
+![foo][]
+
+[foo]: /url "title"
+.
+<p><img src="/url" alt="foo" title="title" /></p>
+////
+![*foo* bar][]
+
+[*foo* bar]: /url "title"
+.
+<p><img src="/url" alt="foo bar" title="title" /></p>
+////
+![Foo][]
+
+[foo]: /url "title"
+.
+<p><img src="/url" alt="Foo" title="title" /></p>
+////
+![foo]␣
+[]
+
+[foo]: /url "title"
+.
+<p><img src="/url" alt="foo" title="title" />
+[]</p>
+////
+![foo]
+
+[foo]: /url "title"
+.
+<p><img src="/url" alt="foo" title="title" /></p>
+////
+![*foo* bar]
+
+[*foo* bar]: /url "title"
+.
+<p><img src="/url" alt="foo bar" title="title" /></p>
+////
+![[foo]]
+
+[[foo]]: /url "title"
+.
+<p>![[foo]]</p>
+<p>[[foo]]: /url &quot;title&quot;</p>
+////
+![Foo]
+
+[foo]: /url "title"
+.
+<p><img src="/url" alt="Foo" title="title" /></p>
+////
+!\[foo]
+
+[foo]: /url "title"
+.
+<p>![foo]</p>
+////
+\![foo]
+
+[foo]: /url "title"
+.
+<p>!<a href="/url" title="title">foo</a></p>
+////
+<http://foo.bar.baz>
+.
+<p><a href="http://foo.bar.baz">http://foo.bar.baz</a></p>
+////
+<https://foo.bar.baz/test?q=hello&id=22&boolean>
+.
+<p><a href="https://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean">https://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean</a></p>
+////
+<irc://foo.bar:2233/baz>
+.
+<p><a href="irc://foo.bar:2233/baz">irc://foo.bar:2233/baz</a></p>
+////
+<MAILTO:FOO@BAR.BAZ>
+.
+<p><a href="MAILTO:FOO@BAR.BAZ">MAILTO:FOO@BAR.BAZ</a></p>
+////
+<a+b+c:d>
+.
+<p><a href="a+b+c:d">a+b+c:d</a></p>
+////
+<made-up-scheme://foo,bar>
+.
+<p><a href="made-up-scheme://foo,bar">made-up-scheme://foo,bar</a></p>
+////
+<https://../>
+.
+<p><a href="https://../">https://../</a></p>
+////
+<localhost:5001/foo>
+.
+<p><a href="localhost:5001/foo">localhost:5001/foo</a></p>
+////
+<https://foo.bar/baz bim>
+.
+<p>&lt;https://foo.bar/baz bim&gt;</p>
+////
+<https://example.com/\[\>
+.
+<p><a href="https://example.com/%5C%5B%5C">https://example.com/\[\</a></p>
+////
+<foo@bar.example.com>
+.
+<p><a href="mailto:foo@bar.example.com">foo@bar.example.com</a></p>
+////
+<foo+special@Bar.baz-bar0.com>
+.
+<p><a href="mailto:foo+special@Bar.baz-bar0.com">foo+special@Bar.baz-bar0.com</a></p>
+////
+<foo\+@bar.example.com>
+.
+<p>&lt;foo+@bar.example.com&gt;</p>
+////
+<>
+.
+<p>&lt;&gt;</p>
+////
+<m:abc>
+.
+<p>&lt;m:abc&gt;</p>
+////
+<foo.bar.baz>
+.
+<p>&lt;foo.bar.baz&gt;</p>
+////
+foo@bar.example.com
+.
+<p>foo@bar.example.com</p>
+////
+<a><bab><c2c>
+.
+<p><a><bab><c2c></p>
+////
+<a/><b2/>
+.
+<p><a/><b2/></p>
+////
+<a  /><b2
+data="foo" >
+.
+<p><a  /><b2
+data="foo" ></p>
+////
+<a foo="bar" bam = 'baz <em>"</em>'
+_boolean zoop:33=zoop:33 />
+.
+<p><a foo="bar" bam = 'baz <em>"</em>'
+_boolean zoop:33=zoop:33 /></p>
+////
+Foo <responsive-image src="foo.jpg" />
+.
+<p>Foo <responsive-image src="foo.jpg" /></p>
+////
+<33> <__>
+.
+<p>&lt;33&gt; &lt;__&gt;</p>
+////
+<a h*#ref="hi">
+.
+<p>&lt;a h*#ref=&quot;hi&quot;&gt;</p>
+////
+<a href="hi'> <a href=hi'>
+.
+<p>&lt;a href=&quot;hi'&gt; &lt;a href=hi'&gt;</p>
+////
+< a><
+foo><bar/ >
+<foo bar=baz
+bim!bop />
+.
+<p>&lt; a&gt;&lt;
+foo&gt;&lt;bar/ &gt;
+&lt;foo bar=baz
+bim!bop /&gt;</p>
+////
+<a href='bar'title=title>
+.
+<p>&lt;a href='bar'title=title&gt;</p>
+////
+</a></foo >
+.
+<p></a></foo ></p>
+////
+</a href="foo">
+.
+<p>&lt;/a href=&quot;foo&quot;&gt;</p>
+////
+foo <!-- this is a --
+comment - with hyphens -->
+.
+<p>foo <!-- this is a --
+comment - with hyphens --></p>
+////
+foo <!--> foo -->
+
+foo <!---> foo -->
+.
+<p>foo <!--> foo --&gt;</p>
+<p>foo <!---> foo --&gt;</p>
+////
+foo <?php echo $a; ?>
+.
+<p>foo <?php echo $a; ?></p>
+////
+foo <!ELEMENT br EMPTY>
+.
+<p>foo <!ELEMENT br EMPTY></p>
+////
+foo <![CDATA[>&<]]>
+.
+<p>foo <![CDATA[>&<]]></p>
+////
+foo <a href="&ouml;">
+.
+<p>foo <a href="&ouml;"></p>
+////
+foo <a href="\*">
+.
+<p>foo <a href="\*"></p>
+////
+<a href="\"">
+.
+<p>&lt;a href=&quot;&quot;&quot;&gt;</p>
+////
+foo␣␣
+baz
+.
+<p>foo<br />
+baz</p>
+////
+foo\
+baz
+.
+<p>foo<br />
+baz</p>
+////
+foo␣␣␣␣␣␣␣
+baz
+.
+<p>foo<br />
+baz</p>
+////
+foo␣␣
+     bar
+.
+<p>foo<br />
+bar</p>
+////
+foo\
+     bar
+.
+<p>foo<br />
+bar</p>
+////
+*foo␣␣
+bar*
+.
+<p><em>foo<br />
+bar</em></p>
+////
+*foo\
+bar*
+.
+<p><em>foo<br />
+bar</em></p>
+////
+`code␣␣
+span`
+.
+<p><code>code   span</code></p>
+////
+`code\
+span`
+.
+<p><code>code\ span</code></p>
+////
+<a href="foo␣␣
+bar">
+.
+<p><a href="foo␣␣
+bar"></p>
+////
+<a href="foo\
+bar">
+.
+<p><a href="foo\
+bar"></p>
+////
+foo\
+.
+<p>foo\</p>
+////
+foo␣␣
+.
+<p>foo</p>
+////
+### foo\
+.
+<h3>foo\</h3>
+////
+### foo␣␣
+.
+<h3>foo</h3>
+////
+foo
+baz
+.
+<p>foo
+baz</p>
+////
+foo␣
+ baz
+.
+<p>foo
+baz</p>
+////
+hello $.;'there
+.
+<p>hello $.;'there</p>
+////
+Foo χρῆν
+.
+<p>Foo χρῆν</p>
+////
+Multiple     spaces
+.
+<p>Multiple     spaces</p>
+////
+*⍽a⍽*
+.
+<p>*⍽a⍽*</p>
+////
+`⍽b⍽`
+.
+<p><code>⍽b⍽</code></p>
+////
+[link](/url⍽"title")
+.
+<p><a href="/url%C2%A0%22title%22">link</a></p>
+////
+  1.  A paragraph
+      with two lines.
+
+          indented code
+
+      > A block quote.
+.
+<ol>
+<li>
+<p>A paragraph
+with two lines.</p>
+<pre><code>indented code
+</code></pre>
+<blockquote>
+<p>A block quote.</p>
+</blockquote>
+</li>
+</ol>
+"""####
+
+/// Examples of what GitHub adds to CommonMark, most of them from its own specification.
+private let gitHubExamples = ####"""
+| foo | bar |
+| --- | --- |
+| baz | bim |
+.
+<table>
+<thead>
+<tr>
+<th>foo</th>
+<th>bar</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>baz</td>
+<td>bim</td>
+</tr>
+</tbody>
+</table>
+////
+| abc | defghi |
+:-: | -----------:
+bar | baz
+.
+<table>
+<thead>
+<tr>
+<th align="center">abc</th>
+<th align="right">defghi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="center">bar</td>
+<td align="right">baz</td>
+</tr>
+</tbody>
+</table>
+////
+| f\|oo  |
+| ------ |
+| b `\|` az |
+| b **\|** im |
+.
+<table>
+<thead>
+<tr>
+<th>f|oo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>b <code>|</code> az</td>
+</tr>
+<tr>
+<td>b <strong>|</strong> im</td>
+</tr>
+</tbody>
+</table>
+////
+| abc | def |
+| --- | --- |
+| bar | baz |
+> bar
+.
+<table>
+<thead>
+<tr>
+<th>abc</th>
+<th>def</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>bar</td>
+<td>baz</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>bar</p>
+</blockquote>
+////
+| abc | def |
+| --- | --- |
+| bar | baz |
+bar
+
+bar
+.
+<table>
+<thead>
+<tr>
+<th>abc</th>
+<th>def</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>bar</td>
+<td>baz</td>
+</tr>
+<tr>
+<td>bar</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>bar</p>
+////
+| abc | def |
+| --- |
+| bar |
+.
+<p>| abc | def |
+| --- |
+| bar |</p>
+////
+| abc | def |
+| --- | --- |
+| bar |
+| bar | baz | boo |
+.
+<table>
+<thead>
+<tr>
+<th>abc</th>
+<th>def</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>bar</td>
+<td></td>
+</tr>
+<tr>
+<td>bar</td>
+<td>baz</td>
+</tr>
+</tbody>
+</table>
+////
+| abc | def |
+| --- | --- |
+.
+<table>
+<thead>
+<tr>
+<th>abc</th>
+<th>def</th>
+</tr>
+</thead>
+</table>
+////
+- [ ] foo
+- [x] bar
+.
+<ul>
+<li><input disabled="" type="checkbox"> foo</li>
+<li><input checked="" disabled="" type="checkbox"> bar</li>
+</ul>
+////
+- [x] foo
+  - [ ] bar
+  - [x] baz
+- [ ] bim
+.
+<ul>
+<li><input checked="" disabled="" type="checkbox"> foo
+<ul>
+<li><input disabled="" type="checkbox"> bar</li>
+<li><input checked="" disabled="" type="checkbox"> baz</li>
+</ul>
+</li>
+<li><input disabled="" type="checkbox"> bim</li>
+</ul>
+////
+~~Hi~~ Hello, ~there~ world!
+.
+<p><del>Hi</del> Hello, <del>there</del> world!</p>
+////
+This ~~has a
+
+new paragraph~~.
+.
+<p>This ~~has a</p>
+<p>new paragraph~~.</p>
+////
+This will ~~~not~~~ strike.
+.
+<p>This will ~~~not~~~ strike.</p>
+////
+www.commonmark.org
+.
+<p><a href="http://www.commonmark.org">www.commonmark.org</a></p>
+////
+Visit www.commonmark.org/help for more information.
+.
+<p>Visit <a href="http://www.commonmark.org/help">www.commonmark.org/help</a> for more information.</p>
+////
+Visit www.commonmark.org.
+
+Visit www.commonmark.org/a.b.
+.
+<p>Visit <a href="http://www.commonmark.org">www.commonmark.org</a>.</p>
+<p>Visit <a href="http://www.commonmark.org/a.b">www.commonmark.org/a.b</a>.</p>
+////
+www.google.com/search?q=Markup+(business)
+
+www.google.com/search?q=Markup+(business)))
+
+(www.google.com/search?q=Markup+(business))
+
+(www.google.com/search?q=Markup+(business)
+.
+<p><a href="http://www.google.com/search?q=Markup+(business)">www.google.com/search?q=Markup+(business)</a></p>
+<p><a href="http://www.google.com/search?q=Markup+(business)">www.google.com/search?q=Markup+(business)</a>))</p>
+<p>(<a href="http://www.google.com/search?q=Markup+(business)">www.google.com/search?q=Markup+(business)</a>)</p>
+<p>(<a href="http://www.google.com/search?q=Markup+(business)">www.google.com/search?q=Markup+(business)</a></p>
+////
+www.google.com/search?q=(business))+ok
+.
+<p><a href="http://www.google.com/search?q=(business))+ok">www.google.com/search?q=(business))+ok</a></p>
+////
+www.google.com/search?q=commonmark&hl=en
+
+www.google.com/search?q=commonmark&hl;
+.
+<p><a href="http://www.google.com/search?q=commonmark&amp;hl=en">www.google.com/search?q=commonmark&amp;hl=en</a></p>
+<p><a href="http://www.google.com/search?q=commonmark">www.google.com/search?q=commonmark</a>&amp;hl;</p>
+////
+www.commonmark.org/he<lp
+.
+<p><a href="http://www.commonmark.org/he">www.commonmark.org/he</a>&lt;lp</p>
+////
+http://commonmark.org
+
+(Visit https://encrypted.google.com/search?q=Markup+(business))
+.
+<p><a href="http://commonmark.org">http://commonmark.org</a></p>
+<p>(Visit <a href="https://encrypted.google.com/search?q=Markup+(business)">https://encrypted.google.com/search?q=Markup+(business)</a>)</p>
+////
+https://example.com
+.
+<p><a href="https://example.com">https://example.com</a></p>
+////
+< https://foo.bar >
+.
+<p>&lt; <a href="https://foo.bar">https://foo.bar</a> &gt;</p>
+////
+[a link](https://example.com) and **https://example.org/a_b_c**, not_www.example.com or www.
+.
+<p><a href="https://example.com">a link</a> and <strong><a href="https://example.org/a_b_c">https://example.org/a_b_c</a></strong>, not_<a href="http://www.example.com">www.example.com</a> or www.</p>
+////
+[see https://example.com here](/there)
+.
+<p><a href="/there">see https://example.com here</a></p>
+////
+Text before
+| a | b |
+|---|:--|
+| 1 | 2 |
+
+After
+.
+<p>Text before</p>
+<table>
+<thead>
+<tr>
+<th>a</th>
+<th align="left">b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td align="left">2</td>
+</tr>
+</tbody>
+</table>
+<p>After</p>
+////
+1. [ ] one
+
+2. [X] two
+3. [y] three
+4. [ ]
+.
+<ol>
+<li>
+<p><input disabled="" type="checkbox"> one</p>
+</li>
+<li>
+<p><input checked="" disabled="" type="checkbox"> two</p>
+</li>
+<li>
+<p>[y] three</p>
+</li>
+<li>
+<p>[ ]</p>
+</li>
+</ol>
+////
+&copy; &eacute; &Omega; &larr; &hellip; &vert; &Dcaron; &check; &lowbar;
+.
+<p>© é Ω ← … | Ď ✓ _</p>
+////
+&HilbertSpace; stays as typed
+.
+<p>&amp;HilbertSpace; stays as typed</p>
+"""####
+
+/// Markdown put together by chance from the signs that mean something in it. It must never crash the
+/// reader or keep it long, and must behave the same on a thread with a small stack, as the app's are.
+private func checkMarkdownByChance() {
+    let tool = Markdown()
+    let bits = [
+        "*", "*", "_", "**", "__", "***", "`", "``", "```", "~", "~~", "~~~", "[", "[", "]", "]", "(", ")", "<", ">", "!", "![", "#", "## ", "- ", "+ ", "* ",
+        "1. ", "2) ", "> ", ">", "|", " | ", "---", "===", "***\n", "\n", "\n", "\n\n", "    ", "  ", " ", " ", "\t", "\\", "\\\n", "&amp;", "&#", "&#x41;",
+        "&nope;", "http://a.b/c", "https://x.y?q=1&r=2", "www.x.y", "<a ", "<a href=\"x\">", "</a>", "<div>", "<!--", "-->", "<![CDATA[", "]]>", "<?", "?>",
+        "<x@y.z>", "<http://u.v>", "[x]: /u \"t\"", "[x]", "[x][]", "](", "](/u)", "](<u> 't')", ":-", ":-:", "-:", "[ ] ", "[x] ", "a", "b", "word", "é",
+        "\u{1F600}", "\u{0}", "\r\n", "0", "9", ".", ":", "\"", "'",
+    ]
+    var seed: UInt64 = 4242
+    func pick(_ below: Int) -> Int {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Int(seed >> 33) % below
+    }
+    var texts: [String] = []
+    for _ in 0..<6000 { texts.append((0..<pick(60)).map { _ in bits[pick(bits.count)] }.joined()) }
+    for bit in bits where !bit.isEmpty { texts.append(String(repeating: bit, count: 3000)) }
+    var made: [String] = []
+    let took = seconds { made = texts.map { run(tool, ["text": $0]).text } }
+    print("     \(texts.count) texts of chance Markdown turned into HTML in \(String(format: "%.2f", took)) s")
+    check(made.count == texts.count && took < 20, "\(texts.count) texts put together by chance from Markdown's own signs all come out, none of them slowly")
+    // Whatever goes in, text that is not HTML written by the person comes out escaped: a text with no < in it gives no tag but the reader's own.
+    let known = Set(["p", "em", "strong", "del", "code", "pre", "a", "img", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "table", "thead", "tbody", "tr", "th", "td", "input"])
+    var strange: [String] = []
+    for (text, html) in zip(texts, made) where !text.contains("<") {
+        var rest = html[...]
+        while let open = rest.firstIndex(of: "<") {
+            let name = rest[rest.index(after: open)...].drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }
+            if !known.contains(String(name)) { strange.append(text) }
+            rest = rest[rest.index(after: open)...]
+        }
+    }
+    if !strange.isEmpty { print("     " + strange.prefix(3).map(\.debugDescription).joined(separator: "\n     ")) }
+    check(strange.isEmpty, "where no HTML was written in, none comes out but the reader's own tags")
+
+    var small: [String] = []
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        let deep = [String(repeating: "> ", count: 5000) + "deep", String(repeating: "- ", count: 5000) + "deep", String(repeating: "*a ", count: 10_000) + String(repeating: " a*", count: 10_000), String(repeating: "![", count: 10_000) + "a" + String(repeating: "](b)", count: 10_000), String(repeating: "[", count: 20_000) + "a" + String(repeating: "]", count: 20_000)]
+        small = deep.map { tool.run(["text": $0], Settings(for: tool.options)).text }
+        done.signal()
+    }
+    thread.stackSize = 512 * 1024
+    thread.start()
+    done.wait()
+    check(small.count == 5 && small.allSatisfy { !$0.isEmpty } && small[2].components(separatedBy: "<em>").count == 10_001, "quotes, lists, emphasis, pictures and brackets thousands deep are read on a thread with a small stack, as the app's are")
 }

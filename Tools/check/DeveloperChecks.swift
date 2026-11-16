@@ -637,4 +637,1307 @@ func checkDeveloper() {
         if !unfit.isEmpty { print("     does not fit the display: \(unfit)") }
         check(unfit.isEmpty, "\(Set(shown).count) different statuses all fit the display: 32 characters, capitals only")
     }
+
+    checkNumberBases()
+    checkPlistJSON()
+    checkXMLFormatter()
+    checkCronExplainer()
+    checkYAMLJSON()
+    checkByChance()
+}
+
+private func checkNumberBases() {
+    let tool = NumberBases()
+    func show(_ text: String, _ from: String = "auto") -> TextResult { run(tool, ["text": text], ["from": from]) }
+    func row(_ label: String, _ result: TextResult) -> String {
+        let line = result.text.components(separatedBy: "\n").first { $0.hasPrefix(label + " ") } ?? ""
+        return String(line.dropFirst(15))
+    }
+
+    let plain = show("255")
+    print("     " + plain.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(plain.text == """
+    Decimal        255
+    Hexadecimal    FF
+    Octal          377
+    Binary         1111 1111
+    Character      ÿ  U+00FF  LATIN SMALL LETTER Y WITH DIAERESIS
+
+    Signed 8-bit   -1   FF
+    Signed 16-bit  255  00FF
+    Signed 32-bit  255  000000FF
+    Signed 64-bit  255  00000000000000FF
+    """ && plain.status == "READ AS DECIMAL · 8 BITS", "Number Bases shows 255 in every base, as the signed number its bits spell, and as its character")
+    check(marked(plain, .quiet) == ["Decimal", "Hexadecimal", "Octal", "Binary", "Character", "Signed 8-bit", "Signed 16-bit", "Signed 32-bit", "Signed 64-bit"], "the labels are marked quiet")
+    let spellings = ["0xFF", "0Xff", "0b11111111", "0B1111_1111", "0o377", "+255", " 255 ", "0b 1111 1111", "0x00ff"]
+    check(spellings.allSatisfy { row("Decimal", show($0)) == "255" } && show("0xFF").status == "READ AS HEXADECIMAL · 8 BITS" && show("0b1").status == "READ AS BINARY · 1 BIT" && show("0o17").status == "READ AS OCTAL · 4 BITS", "0x, 0b and 0o say the base, in capitals or not, and the display says how the number was read")
+    check(row("Decimal", show("ff", "16")) == "255" && row("Decimal", show("1111 1111", "2")) == "255" && row("Decimal", show("377", "8")) == "255" && row("Hexadecimal", show("255", "10")) == "FF" && row("Decimal", show("0xff", "16")) == "255", "without a prefix the number is read in the base chosen")
+    check(row("Decimal", show("0b11", "16")) == "2833" && row("Decimal", show("0x1F", "10")) == "31" && row("Decimal", show("0b101", "8")) == "5" && show("0x1F", "2").status == "READ AS HEXADECIMAL · 5 BITS", "a prefix for another base wins, unless it reads as digits of the base chosen: 0b11 is B11 in hexadecimal")
+    check(row("Decimal", show("1,000,000")) == "1000000" && row("Decimal", show("1_000_000")) == "1000000" && row("Hexadecimal", show("0xDEAD_BEEF")) == "DEADBEEF", "commas, underscores and spaces between the digits are let through")
+
+    let minus = show("-42")
+    check(minus.text == """
+    Decimal        -42
+    Hexadecimal    -2A
+    Octal          -52
+    Binary         -0010 1010
+
+    Signed 8-bit   -42  D6
+    Signed 16-bit  -42  FFD6
+    Signed 32-bit  -42  FFFFFFD6
+    Signed 64-bit  -42  FFFFFFFFFFFFFFD6
+    """, "a negative number is shown with the bits that hold it in 8, 16, 32 and 64 bits")
+    check(row("Decimal", show("-0x2A")) == "-42" && row("Decimal", show("\u{2212}42")) == "-42" && row("Decimal", show("-0")) == "0" && row("Signed 8-bit", show("-128")) == "-128  80" && !show("-129").text.contains("Signed 8-bit") && row("Signed 16-bit", show("-129")) == "-129  FF7F", "the sign may come before a prefix; -128 fits in 8 bits and -129 does not")
+    check(row("Signed 8-bit", show("128")) == "-128  80" && row("Signed 8-bit", show("127")) == "127  7F" && !show("256").text.contains("Signed 8-bit") && row("Signed 16-bit", show("65535")) == "-1     FFFF" && row("Signed 32-bit", show("0xFFFFFFFE")) == "-2          FFFFFFFE" && row("Signed 64-bit", show("0xFFFFFFFE")) == "4294967294  00000000FFFFFFFE", "a number with its top bit set also spells a negative one: FFFFFFFE is -2 in 32 bits")
+    let edge = show("9223372036854775808"), last = show("18446744073709551615"), least = show("-9223372036854775808")
+    check(row("Signed 64-bit", edge) == "-9223372036854775808  8000000000000000" && row("Signed 64-bit", last) == "-1  FFFFFFFFFFFFFFFF" && row("Signed 64-bit", least) == "-9223372036854775808  8000000000000000" && show("-9223372036854775809").text.hasSuffix("\n\nToo large for 64 bits."), "the edges of 64 bits are right, and one past them is said to be too large")
+
+    let big = show("340282366920938463463374607431768211455")
+    check(row("Hexadecimal", big) == String(repeating: "F", count: 32) && row("Octal", big) == "3" + String(repeating: "7", count: 42) && row("Binary", big) == [String](repeating: "1111", count: 32).joined(separator: " ") && big.text.hasSuffix("\n\nToo large for 64 bits.") && big.status == "READ AS DECIMAL · 128 BITS", "a number beyond 64 bits is worked out exactly: two to the 128th less one is 32 Fs")
+    let power = show("1267650600228229401496703205376")
+    check(row("Hexadecimal", power) == "1" + String(repeating: "0", count: 25) && row("Octal", power) == "2" + String(repeating: "0", count: 33) && row("Decimal", show("-0x" + String(repeating: "f", count: 32))) == "-340282366920938463463374607431768211455", "and two to the 100th, and a negative one of 128 bits")
+    // Every base against the system's own arithmetic, for numbers that fit in 64 bits, and there and
+    // back for numbers that do not.
+    var seed: UInt64 = 99, wrong: [String] = []
+    func next() -> UInt64 {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return seed ^ (seed >> 29)
+    }
+    for round in 0..<2000 {
+        let value = next() >> (next() % 64)
+        let shown = show([String(value), "0x" + String(value, radix: 16), "0b" + String(value, radix: 2), "0o" + String(value, radix: 8)][round % 4])
+        if row("Decimal", shown) != String(value) || row("Hexadecimal", shown) != String(value, radix: 16, uppercase: true) || row("Octal", shown) != String(value, radix: 8)
+            || row("Binary", shown).filter({ $0 != " " }).drop(while: { $0 == "0" }) != String(value, radix: 2).drop(while: { $0 == "0" })[...]
+            || row("Signed 64-bit", shown).split(separator: " ").first.map(String.init) != String(Int64(bitPattern: value)) {
+            wrong.append(String(value))
+        }
+        let long = (0..<(1 + Int(next() % 60))).map { _ in String(next() % 10) }.joined()
+        let trimmed = String(long.drop(while: { $0 == "0" }))
+        let hex = row("Hexadecimal", show(long)), back = row("Decimal", show("0x" + hex)), octal = row("Decimal", show(row("Octal", show(long)), "8"))
+        let binary = row("Decimal", show(row("Binary", show(long)), "2"))
+        if back != (trimmed.isEmpty ? "0" : trimmed) || octal != back || binary != back { wrong.append(long) }
+    }
+    if !wrong.isEmpty { print("     wrong: \(wrong.prefix(5))") }
+    check(wrong.isEmpty, "2,000 numbers of up to 64 bits agree with the system's arithmetic in every base, and 2,000 of up to 60 digits go to hexadecimal, octal and binary and back unchanged")
+
+    check(row("Character", show("65")) == "A  U+0041  LATIN CAPITAL LETTER A" && row("Character", show("0x1F600")) == "\u{1F600}  U+1F600  GRINNING FACE" && row("Character", show("0x20AC")) == "€  U+20AC  EURO SIGN", "a number that is a character shows the character, its code and its name")
+    check(row("Character", show("10")) == "U+000A  LF, a control character" && row("Character", show("32")) == "U+0020  SPACE" && row("Character", show("0x301")) == "U+0301  COMBINING ACUTE ACCENT" && row("Character", show("127")) == "U+007F  DEL, a control character", "characters that cannot be seen are named and not drawn")
+    check(!show("0x110000").text.contains("Character") && !show("0xD800").text.contains("Character") && !show("-65").text.contains("Character") && !show("0xFFFFF").text.contains("Character"), "numbers that are no character have no such row")
+
+    let table = show("255\n-42\n\n0x41\n  0b1000000000000000\n")
+    print("     " + table.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(table.text == """
+    Decimal  Hex   Octal   Binary               Signed             Character
+    255      FF    377     1111 1111            -1 in 8 bits       ÿ  U+00FF  LATIN SMALL LETTER Y WITH DIAERESIS
+    -42      -2A   -52     -0010 1010           D6 in 8 bits
+    65       41    101     0100 0001                               A  U+0041  LATIN CAPITAL LETTER A
+    32768    8000  100000  1000 0000 0000 0000  -32768 in 16 bits  耀  U+8000  CJK UNIFIED IDEOGRAPH-8000
+    """ && table.status == "4 NUMBERS" && marked(table, .quiet).count == 1 && marked(table, .quiet)[0].hasPrefix("Decimal  Hex "), "several numbers, one on each line, make a table that is lined up")
+
+    let fraction = show("3.14"), letters = show("ff"), mixed = show("12a", "10")
+    check(fraction.failed && fraction.status == "NOT A NUMBER" && fraction.text == "\"3.14\" is not a whole number. Only whole numbers can be shown in other bases.", "a number with a decimal point is refused plainly")
+    check(letters.failed && letters.text == "\"ff\" cannot be read as decimal: \"f\" is not a decimal digit. If it is hexadecimal, write 0xff." && mixed.failed && mixed.text.hasSuffix("write 0x12a."), "letters with no prefix are not guessed to be hexadecimal: the way to say so is given")
+    check(show("0b102").text == "\"0b102\" cannot be read as binary: \"2\" is not a binary digit." && show("89", "8").text.contains("\"8\" is not an octal digit") && show("0xZZ").failed && show("hello").failed && show("-").text == "There is a sign here but no number." && show("0x").text == "\"0x\" has no digits in it." && show("١٢٣").failed, "a wrong digit, a bare sign and a bare prefix are plain failures")
+    let third = show("1\n2\n\n0b12\n4")
+    check(third.failed && third.status == "MISTAKE AT LINE 4" && third.text.hasPrefix("Line 4: \"0b12\" cannot be read as binary"), "in a list, the line of the mistake is named")
+    let longest = String(repeating: "9", count: 1024)
+    var huge = TextResult()
+    let took = seconds { huge = show(longest) }
+    check(!huge.failed && row("Decimal", huge) == longest && huge.status == "READ AS DECIMAL · 3402 BITS" && took < 1 && show(longest + "9").failed && show(longest + "9").text.contains("1025 digits"), "1,024 digits are worked out exactly, in good time; more are refused plainly")
+    check(show("").text.isEmpty && show(" \n\n ").status.isEmpty && !show("").failed, "nothing in gives nothing out")
+    var many = TextResult()
+    let tookMany = seconds { many = show((0..<20_000).map { "0x\(String($0 * 7919, radix: 16))" }.joined(separator: "\n")) }
+    print("     a table of 20,000 numbers in \(String(format: "%.2f", tookMany)) s")
+    check(many.status == "20000 NUMBERS" && many.text.components(separatedBy: "\n").count == 20_001 && many.text.contains("\n\(19_999 * 7919) ") && tookMany < 3, "a table of 20,000 numbers is made in good time")
+}
+
+/// What the system makes of JSON, or nil.
+private func systemJSON(_ text: String) -> NSObject? {
+    (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])) as? NSObject
+}
+
+/// What the system makes of a property list, or nil.
+private func systemPlist(_ text: String) -> NSObject? {
+    (try? PropertyListSerialization.propertyList(from: Data(text.utf8), options: [], format: nil)) as? NSObject
+}
+
+/// The kind of a value the system read from a property list.
+private func kind(_ value: Any?) -> String {
+    guard let value else { return "nothing" }
+    let object = value as AnyObject
+    if CFGetTypeID(object) == CFBooleanGetTypeID() { return "boolean" }
+    if let number = value as? NSNumber { return CFNumberIsFloatType(number) ? "real" : "integer" }
+    if value is String { return "string" }
+    if value is [Any] { return "array" }
+    if value is [String: Any] { return "dict" }
+    if value is Date { return "date" }
+    if value is Data { return "data" }
+    return "other"
+}
+
+/// Random numbers that are the same every time.
+private struct Dice {
+    var state: UInt64
+
+    mutating func roll(_ below: Int) -> Int {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Int((state ^ (state >> 31)) >> 33) % below
+    }
+}
+
+/// Some JSON made by chance: maps, lists, awkward text, numbers of every kind, true and false. With
+/// `nothing`, null as well.
+private func chanceJSON(_ dice: inout Dice, depth: Int = 0, nothing: Bool, words: [String]) -> String {
+    func text(_ dice: inout Dice) -> String {
+        CSVJSON.quoted((0..<dice.roll(4)).map { _ in words[dice.roll(words.count)] }.joined())
+    }
+    switch dice.roll(depth > 3 ? 6 : 9) {
+    case 0: return text(&dice)
+    case 1: return ["0", "7", "-12", "1234567890123", "1.5", "-0.25", "1e3", "2.5E-4", "100", "3.0"][dice.roll(10)]
+    case 2: return dice.roll(2) == 0 ? "true" : "false"
+    case 3: return nothing ? "null" : text(&dice)
+    case 4: return text(&dice)
+    case 5: return String(dice.roll(100_000) - 50_000)
+    case 6, 7:
+        var keys = Set<String>(), pairs: [String] = []
+        for _ in 0..<dice.roll(5) {
+            let key = text(&dice)
+            if keys.insert(key).inserted { pairs.append(key + ":" + chanceJSON(&dice, depth: depth + 1, nothing: nothing, words: words)) }
+        }
+        return "{" + pairs.joined(separator: ",") + "}"
+    default:
+        return "[" + (0..<dice.roll(5)).map { _ in chanceJSON(&dice, depth: depth + 1, nothing: nothing, words: words) }.joined(separator: ",") + "]"
+    }
+}
+
+private func checkPlistJSON() {
+    let tool = PlistJSON()
+    func toJSON(_ text: String) -> TextResult { run(tool, ["text": text]) }
+    func toPlist(_ text: String) -> TextResult { run(tool, ["text": text], ["turn": "plist"]) }
+    let top = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n"
+
+    let list = top + """
+    <dict>
+    \t<key>Zeta</key>
+    \t<string>Dotkit &amp; Co &lt;3 caf&#233; \u{1F600}</string>
+    \t<key>alpha</key>
+    \t<integer>42</integer>
+    \t<key>Price</key>
+    \t<real>3.50</real>
+    \t<key>Whole</key>
+    \t<real>7</real>
+    \t<key>Hidden</key>
+    \t<true/>
+    \t<key>Shown</key>
+    \t<false/>
+    \t<key>Made</key>
+    \t<date>2026-11-15T14:30:00Z</date>
+    \t<key>Icon</key>
+    \t<data>
+    \tiVBORw0K
+    \tGgo=
+    \t</data>
+    \t<key>Tags</key>
+    \t<array>
+    \t\t<string>one</string>
+    \t\t<dict>
+    \t\t\t<key>deep</key>
+    \t\t\t<array/>
+    \t\t</dict>
+    \t\t<integer>-0012</integer>
+    \t\t<integer>0x1F</integer>
+    \t\t<integer>12345678901234567890</integer>
+    \t</array>
+    \t<key>Empty</key>
+    \t<dict/>
+    \t<key>Text</key>
+    \t<string>two
+    lines <![CDATA[<raw> & more]]></string>
+    </dict>
+    </plist>
+    """
+    let json = toJSON(list)
+    print("     " + json.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(json.text == """
+    {
+      "Zeta": "Dotkit & Co <3 café \u{1F600}",
+      "alpha": 42,
+      "Price": 3.50,
+      "Whole": 7.0,
+      "Hidden": true,
+      "Shown": false,
+      "Made": "2026-11-15T14:30:00Z",
+      "Icon": "iVBORw0KGgo=",
+      "Tags": [
+        "one",
+        {
+          "deep": []
+        },
+        -12,
+        31,
+        12345678901234567890
+      ],
+      "Empty": {},
+      "Text": "two\\nlines <raw> & more"
+    }
+    """ && !json.failed, "Plist to JSON keeps the keys in the order written and every kind of value: text, numbers as written, true and false, lists and maps")
+    check(json.status == "1 DATE · 1 DATA NOW TEXT", "the display says that a date and a piece of data became text")
+    // The system's own reader, which puts keys in no order, must find the same values.
+    let system = systemPlist(list) as? [String: Any], mine = systemJSON(json.text) as? [String: Any]
+    let same = ["Zeta", "alpha", "Price", "Whole", "Hidden", "Shown", "Tags", "Empty", "Text"].allSatisfy { (system?[$0] as? NSObject) == (mine?[$0] as? NSObject) && system?[$0] != nil }
+    check(same && (system?["Made"] as? Date) == ISO8601DateFormatter().date(from: mine?["Made"] as? String ?? "") && (system?["Icon"] as? Data)?.base64EncodedString() == mine?["Icon"] as? String && mine?.count == system?.count, "every value is the one the system's own property list reader finds; the date is its ISO 8601 text and the data its Base64 text")
+    check(toJSON(top + "<array><date>2026-01-02T03:04:05Z</date><date>2001-01-01T00:00:00Z</date></array></plist>").status == "2 DATES NOW TEXT" && toJSON("<plist><data>AAEC</data></plist>").status == "1 DATA VALUE NOW TEXT" && toJSON("<plist><data>AAEC</data></plist>").text == "\"AAEC\"" && toJSON("<plist><array><string>a</string><integer>1</integer></array></plist>").status == "JSON · 4 LINES", "dates alone, data alone and neither are each said rightly")
+    check(toJSON("<string>bare</string>").text == "\"bare\"" && toJSON("<plist version=\"1.0\"><integer>+7</integer></plist>").text == "7" && toJSON("<plist><real>1e5</real></plist>").text == "1e5" && toJSON("<plist><real>.5</real></plist>").text == "0.5" && toJSON("<plist><real>-inf</real></plist>").text == "\"-inf\"" && toJSON("<plist><string/></plist>").text == "\"\"", "a value alone, loosely written numbers, infinity and empty text are read")
+
+    let source = #"{"name":"Ada & <Bob>","count":3,"big":12345678901234567890,"ratio":0.50,"tiny":1e-7,"on":true,"off":false,"list":[1,"two",[],{}],"nested":{"é\"q":"line\nbreak\rreturn\ttab","deep":{"x":-1}}}"#
+    let made = toPlist(source)
+    print("     " + made.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(made.text == top + """
+    <dict>
+    \t<key>name</key>
+    \t<string>Ada &amp; &lt;Bob&gt;</string>
+    \t<key>count</key>
+    \t<integer>3</integer>
+    \t<key>big</key>
+    \t<integer>12345678901234567890</integer>
+    \t<key>ratio</key>
+    \t<real>0.50</real>
+    \t<key>tiny</key>
+    \t<real>1e-7</real>
+    \t<key>on</key>
+    \t<true/>
+    \t<key>off</key>
+    \t<false/>
+    \t<key>list</key>
+    \t<array>
+    \t\t<integer>1</integer>
+    \t\t<string>two</string>
+    \t\t<array/>
+    \t\t<dict/>
+    \t</array>
+    \t<key>nested</key>
+    \t<dict>
+    \t\t<key>é"q</key>
+    \t\t<string>line
+    break&#13;return\ttab</string>
+    \t\t<key>deep</key>
+    \t\t<dict>
+    \t\t\t<key>x</key>
+    \t\t\t<integer>-1</integer>
+    \t\t</dict>
+    \t</dict>
+    </dict>
+    </plist>
+    """ && made.status == "PLIST · 38 LINES", "JSON to Plist writes Apple's header and layout, with the keys in the order given")
+    var format = PropertyListSerialization.PropertyListFormat.binary
+    let read = (try? PropertyListSerialization.propertyList(from: Data(made.text.utf8), options: [], format: &format)) as? [String: Any]
+    let nested = read?["nested"] as? [String: Any]
+    check(format == .xml && kind(read?["count"]) == "integer" && kind(read?["big"]) == "integer" && kind(read?["ratio"]) == "real" && kind(read?["tiny"]) == "real" && kind(read?["on"]) == "boolean" && kind(read?["off"]) == "boolean" && kind(read?["name"]) == "string" && kind(read?["list"]) == "array" && kind(read?["nested"]) == "dict", "the system reads it as an XML property list with each value of the right kind: integer, real, true or false, string, array, dict")
+    check((read as NSObject?) == systemJSON(source) && (read?["big"] as? NSNumber)?.uint64Value == 12345678901234567890 && nested?["é\"q"] as? String == "line\nbreak\rreturn\ttab" && read?["on"] as? Bool == true, "and with the same values as the JSON, a carriage return and a number of 20 digits included")
+    check(toPlist("\"just text\"").text == top + "<string>just text</string>\n</plist>" && toPlist("[]").text == top + "<array/>\n</plist>" && toPlist("123456789012345678901").text.contains("<real>123456789012345678901</real>") && toPlist("-0").text.contains("<integer>-0</integer>"), "a value alone is a property list too, and a whole number too large for 64 bits is written as a real")
+    let back = toJSON(made.text)
+    check(systemJSON(back.text) == systemJSON(source) && back.status == "JSON · 21 LINES" && back.text.contains("\"ratio\": 0.50,\n") && back.text.contains("\"tiny\": 1e-7,\n") && back.text.hasPrefix("{\n  \"name\": \"Ada & <Bob>\",\n  \"count\": 3,"), "JSON turned to a property list and back is the same JSON, with numbers as they were written")
+    let again = toPlist(toJSON(toPlist(toJSON(list).text).text).text)
+    check(again.text == toPlist(toJSON(list).text).text && !again.failed, "and a property list turned to JSON and back twice settles to the same property list")
+
+    // JSON made by chance, with awkward text in it, must come back from a property list unchanged.
+    var dice = Dice(state: 2026), wrong: [String] = [], kinds = 0
+    let words = ["a", "B", " ", "é", "\u{1F600}", "<", ">", "&", "&amp;", "\"", "'", "\n", "\r\n", "\t", "]]>", "<!--", "\\", "0", "true", "中", "e\u{301}", "\u{2028}", "</string>"]
+    for _ in 0..<400 {
+        let chance = chanceJSON(&dice, nothing: false, words: words)
+        let plist = toPlist(chance)
+        let returned = toJSON(plist.text)
+        if plist.failed || returned.failed || systemPlist(plist.text) != systemJSON(chance) || systemJSON(returned.text) != systemJSON(chance) { wrong.append(chance) }
+        if chance.hasPrefix("{") || chance.hasPrefix("[") { kinds += 1 }
+    }
+    if !wrong.isEmpty { print("     wrong: \(wrong.prefix(3))") }
+    check(wrong.isEmpty && kinds > 100, "400 pieces of JSON made by chance go to a property list that the system reads as the same values, and come back as the same JSON")
+
+    let mistakes: [(String, String, Int)] = [
+        ("<plist>\n<dict>\n<key>a</key>\n<string>x</dict>\n</plist>", "<string>, opened on line 4, is closed by </dict>", 4),
+        ("<plist>\n<dict>\n<key>a</key>\n</dict></plist>", "The key \"a\" has no value after it", 4),
+        ("<plist>\n<dict>\n<string>x</string></dict></plist>", "A value in a <dict> needs a <key> before it", 3),
+        ("<plist>\n<dict><key>a</key>\n<key>b</key><true/></dict></plist>", "The key \"a\" has no value after it", 3),
+        ("<plist>\n\n<foo/></plist>", "<foo> is not something a property list has", 3),
+        ("<plist><integer>1</integer>\n<integer>2</integer></plist>", "A property list holds one value at the top, and this is a second", 2),
+        ("<plist><array>\n<integer>12.5</integer></array></plist>", "<integer> holds \"12.5\", which is not a whole number", 2),
+        ("<plist><real>fast</real></plist>", "<real> holds \"fast\", which is not a number", 1),
+        ("<plist><array>\n\n<data>not base64!</data></array></plist>", "<data> holds something that is not Base64", 3),
+        ("<plist><string>a <b>bold</b></string></plist>", "<string> holds text only, but <b> is inside it", 1),
+        ("<plist><array>loose</array></plist>", "There is loose text here, outside any value", 1),
+        ("<plist><dict>\n<key>a</key><string>x</string>\n", "The property list ends before every tag is closed", 2),
+        ("<plist>\n<string>a & b</string></plist>", "A & here does not start a code such as &amp; or &lt;. To write a real &, use &amp;", 2),
+        ("<plist>\n<string>a < b</string></plist>", "A < here does not start a tag. To write a real <, use &lt;", 2),
+        ("<plist><string>a</string></plist>\n\n<more/>", "Something follows the end of the property list", 3),
+    ]
+    for (text, words, line) in mistakes {
+        let bad = toJSON(text)
+        if bad.text != "\(words), at line \(line)." { print("     gave: \(bad.text)") }
+        check(bad.failed && bad.text == "\(words), at line \(line)." && bad.status == "MISTAKE AT LINE \(line)", "a property list that is wrong is a plain failure that names the line: \(words.prefix(44))")
+    }
+    check(toJSON("hello").failed && toJSON("hello").text.hasPrefix("This is not XML.") && toJSON("<plist></plist>").text == "There is no value in this property list." && toJSON("<plist></plist>").status == "NOT A PLIST" && toJSON("bplist00\u{FFFD}").text.hasPrefix("This is a binary property list"), "text that is no property list, an empty one and a binary one are plain failures")
+    let nothing = toPlist("{\"a\": 1, \"gone\": null}"), item = toPlist("{\"list\": [1, null]}")
+    check(nothing.failed && nothing.status == "CANNOT BE A PLIST" && nothing.text == "The value of \"gone\" is null, which a property list cannot hold. Take it out, or put a value in its place." && item.text.hasPrefix("Item 2 of the value of \"list\" is null"), "null, which a property list cannot hold, is refused and the place named")
+    check(toPlist("{\"a\": 1, \"a\": 2}").text == "The key \"a\" is used twice in the same object, which a property list cannot hold." && toPlist("{\"a\": \"x\\u0001\"}").failed && toPlist("{\"a\": \"x\\u0001\"}").text.contains("number 1"), "so are a key used twice and a character XML cannot carry")
+    let cut = toPlist("{\"a\": [1,\n  2,\n")
+    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "The JSON ends too soon at line 3, column 1.", "JSON with a mistake names its line and column")
+    check(toJSON("{\"a\": 1}").status == "THIS IS JSON" && toJSON("[1]").failed && toPlist(list).status == "NOT JSON" && toPlist(list).text.contains("Choose To JSON"), "JSON given where a property list is wanted, or the other way round, is said plainly")
+    check(toJSON("").text.isEmpty && toPlist(" \n ").status.isEmpty && !toJSON("").failed, "nothing in gives nothing out")
+
+    let rows = (0..<12_000).map { "\t<dict>\n\t\t<key>id</key>\n\t\t<integer>\($0)</integer>\n\t\t<key>name</key>\n\t\t<string>Item &amp; number \($0)</string>\n\t\t<key>price</key>\n\t\t<real>\($0).25</real>\n\t</dict>" }
+    let long = top + "<array>\n" + rows.joined(separator: "\n") + "\n</array>\n</plist>"
+    var big = TextResult(), returned = TextResult()
+    let took = seconds { big = toJSON(long) }
+    let tookBack = seconds { returned = toPlist(big.text) }
+    print("     \(Bytes.text(Int64(long.utf8.count))) of property list to JSON in \(String(format: "%.2f", took)) s, and \(Bytes.text(Int64(big.text.utf8.count))) of JSON back in \(String(format: "%.2f", tookBack)) s")
+    check(big.status == "JSON · 60002 LINES" && returned.text == long && took < 4 && tookBack < 4, "a megabyte of property list goes to JSON and back unchanged, in good time")
+}
+
+/// Lists what the system's XML reader meets in a text: tags with their attributes, text, comments
+/// and instructions. Runs of text that are only spaces are left out, which is all that tidying or
+/// shrinking may change.
+private final class XMLEvents: NSObject, XMLParserDelegate {
+    private var events: [String] = [], text = ""
+
+    static func of(_ xml: String) -> [String]? {
+        let parser = XMLParser(data: Data(xml.utf8))
+        let reader = XMLEvents()
+        parser.delegate = reader
+        parser.externalEntityResolvingPolicy = .never
+        guard parser.parse() else { return nil }
+        reader.flush()
+        return reader.events
+    }
+
+    private func flush() {
+        if text.contains(where: { !$0.isWhitespace }) { events.append("text " + text) }
+        text = ""
+    }
+
+    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String] = [:]) {
+        flush()
+        events.append("<\(name) " + attributes.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.debugDescription)" }.joined(separator: " ") + ">")
+    }
+
+    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        flush()
+        events.append("</\(name)>")
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    func parser(_ parser: XMLParser, foundCDATA block: Data) { text += String(decoding: block, as: UTF8.self) }
+
+    func parser(_ parser: XMLParser, foundComment comment: String) {
+        flush()
+        events.append("comment " + comment)
+    }
+
+    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+        flush()
+        events.append("instruction \(target) \(data ?? "")")
+    }
+}
+
+/// XML made by chance: tags inside tags, attributes, text, comments and CDATA, with spaces and line
+/// breaks scattered between the tags.
+private func chanceXML(_ dice: inout Dice, depth: Int = 0) -> String {
+    let names = ["a", "b", "item", "n-row", "été", "x-1", "_y"], words = ["one", "two &amp; three", "&lt;4", "é \u{1F600}", " spaced ", "a\nb"]
+    func gap(_ dice: inout Dice) -> String { ["", "", " ", "\n", "\n    ", "\t", " \r\n "][dice.roll(7)] }
+    let name = names[dice.roll(names.count)]
+    var tag = "<" + name
+    for index in 0..<dice.roll(3) { tag += gap(&dice) + " k\(index)" + ["=\"v &quot;q&quot;\"", " = 'it''s'", "=\"\""][dice.roll(3)].replacingOccurrences(of: "''", with: "\"") }
+    switch dice.roll(depth > 4 ? 3 : 7) {
+    case 0: return tag + gap(&dice) + "/>"
+    case 1: return tag + ">" + words[dice.roll(words.count)] + "</" + name + gap(&dice) + ">"
+    case 2: return tag + ">" + ["", " ", "<![CDATA[ <raw> & ]]>"][dice.roll(3)] + "</" + name + ">"
+    case 3:
+        // Text and tags mixed.
+        var inside = ""
+        for _ in 0..<(1 + dice.roll(3)) { inside += words[dice.roll(words.count)] + gap(&dice) + chanceXML(&dice, depth: depth + 1) + gap(&dice) }
+        return tag + ">" + inside + "</" + name + ">"
+    default:
+        // Tags only, with spaces between them.
+        var inside = gap(&dice)
+        for _ in 0..<(1 + dice.roll(4)) {
+            inside += (dice.roll(6) == 0 ? "<!-- note \(dice.roll(9)) -->" : dice.roll(9) == 0 ? "<?do this?>" : chanceXML(&dice, depth: depth + 1)) + gap(&dice)
+        }
+        return tag + ">" + inside + "</" + name + ">"
+    }
+}
+
+private func checkXMLFormatter() {
+    let tool = XMLFormatter()
+    func tidy(_ text: String, _ changes: [String: String] = [:]) -> TextResult { run(tool, ["text": text], changes) }
+    func shrink(_ text: String) -> TextResult { run(tool, ["text": text], ["do": "shrink"]) }
+
+    let note = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <?xml-stylesheet type="text/xsl" href="style.xsl"?>
+    <!DOCTYPE note [ <!ENTITY writer "Ada > Bob"> ]>
+    <!-- a note -->
+    <n:note xmlns:n="http://example.com/n"   id = '7'
+       lang="en"><n:to>Tove &amp; &writer; &#233;</n:to><from>
+          Jani
+       </from>
+    <body>Mixed <b>bold</b> and <i>italic</i> text,
+       kept as it is.</body><empty/><blank></blank><spaces>   </spaces>
+      <data><![CDATA[<raw> & ]]></data><list><item n="1"/><item n="2" >two</item>
+      <!-- inside,
+           on two lines -->
+      <?target do it?></list><pre xml:space="preserve"> <a/>
+       <b/> </pre>
+    </n:note>
+    <!-- after -->
+
+    """
+    let neat = tidy(note)
+    print("     " + neat.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(neat.text == """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <?xml-stylesheet type="text/xsl" href="style.xsl"?>
+    <!DOCTYPE note [ <!ENTITY writer "Ada > Bob"> ]>
+    <!-- a note -->
+    <n:note xmlns:n="http://example.com/n" id='7' lang="en">
+      <n:to>Tove &amp; &writer; &#233;</n:to>
+      <from>
+          Jani
+       </from>
+      <body>Mixed <b>bold</b> and <i>italic</i> text,
+       kept as it is.</body>
+      <empty/>
+      <blank></blank>
+      <spaces>   </spaces>
+      <data><![CDATA[<raw> & ]]></data>
+      <list>
+        <item n="1"/>
+        <item n="2">two</item>
+        <!-- inside,
+           on two lines -->
+        <?target do it?>
+      </list>
+      <pre xml:space="preserve"> <a/>
+       <b/> </pre>
+    </n:note>
+    <!-- after -->
+    """ && neat.status == "VALID · 26 LINES" && !neat.failed, "XML Formatter puts each tag on a line of its own, indented by two, and leaves text exactly as it was")
+    let kept = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<?xml-stylesheet type=\"text/xsl\" href=\"style.xsl\"?>", "<!DOCTYPE note [ <!ENTITY writer \"Ada > Bob\"> ]>", "<!-- a note -->", "xmlns:n=\"http://example.com/n\" id='7' lang=\"en\"", "Tove &amp; &writer; &#233;", "<![CDATA[<raw> & ]]>", "<?target do it?>", "<spaces>   </spaces>", "<blank></blank>", "<empty/>"]
+    let small = shrink(note)
+    check(kept.allSatisfy { neat.text.contains($0) && small.text.contains($0) }, "the declaration, DOCTYPE, comments, CDATA, instructions, namespaces, the order and quotes of attributes and entities as written all survive, tidied or shrunk")
+    check(small.text == "<?xml version=\"1.0\" encoding=\"UTF-8\"?><?xml-stylesheet type=\"text/xsl\" href=\"style.xsl\"?><!DOCTYPE note [ <!ENTITY writer \"Ada > Bob\"> ]><!-- a note --><n:note xmlns:n=\"http://example.com/n\" id='7' lang=\"en\"><n:to>Tove &amp; &writer; &#233;</n:to><from>\n      Jani\n   </from><body>Mixed <b>bold</b> and <i>italic</i> text,\n   kept as it is.</body><empty/><blank></blank><spaces>   </spaces><data><![CDATA[<raw> & ]]></data><list><item n=\"1\"/><item n=\"2\">two</item><!-- inside,\n       on two lines --><?target do it?></list><pre xml:space=\"preserve\"> <a/>\n   <b/> </pre></n:note><!-- after -->" && small.status == "VALID · 6 LINES", "shrinking takes out only the spaces and line breaks between tags")
+    let events = XMLEvents.of(note)
+    check(events != nil && (events?.count ?? 0) > 30 && XMLEvents.of(neat.text) == events && XMLEvents.of(small.text) == events, "the system's XML reader finds the same tags, attributes, text and comments in all three")
+    check(tidy(neat.text).text == neat.text && shrink(small.text).text == small.text && shrink(neat.text).text == small.text && tidy(small.text).text == neat.text, "tidying twice or shrinking twice changes nothing more, and each undoes the other")
+    check(tidy("<a><b><c/></b></a>", ["indent": "4"]).text == "<a>\n    <b>\n        <c/>\n    </b>\n</a>" && tidy("<a><b><c/></b></a>", ["indent": "tab"]).text == "<a>\n\t<b>\n\t\t<c/>\n\t</b>\n</a>", "the indent can be four spaces or a tab")
+    check(tidy("<p>one <b>two</b>\n three</p>").text == "<p>one <b>two</b>\n three</p>" && tidy("<a>\n  <p> lead</p>\n\n  <q>x</q> tail\n</a>").text == "<a>\n  <p> lead</p>\n\n  <q>x</q> tail\n</a>" && tidy("<a> <b> <c>t</c> </b> </a>").text == "<a>\n  <b>\n    <c>t</c>\n  </b>\n</a>", "an element with text of its own among its tags is not touched, while spaces between tags alone are re-made")
+    check(tidy("\u{FEFF}<a\r\n  x=\"1\">\r\n<b/>\r\n</a>\r\n").text == "<a x=\"1\">\n  <b/>\n</a>" && tidy("  \n<?xml version=\"1.0\"?><a/>").text == "<?xml version=\"1.0\"?>\n<a/>" && tidy("<été ñ=\"ü\">ça \u{1F600}</été>").text == "<été ñ=\"ü\">ça \u{1F600}</été>", "a byte order mark, Windows line breaks, a blank first line and accents in names are handled")
+    check(tidy("<!DOCTYPE a [<!ENTITY nbsp \"&#160;\">]><a>&nbsp;</a>").text == "<!DOCTYPE a [<!ENTITY nbsp \"&#160;\">]>\n<a>&nbsp;</a>" && tidy("<a t=\"x ]]> y &gt; z\"/>").status == "VALID · 1 LINE", "an entity that the DOCTYPE defines is let through")
+
+    let mistakes: [(String, String, Int, Int)] = [
+        ("<a>\n  <b>text</c>\n</a>", "</c> does not match <b>, which was opened on line 2", 2, 10),
+        ("<a><b></a>", "</a> does not match <b>, which was opened on line 1", 1, 7),
+        ("<a>\n<b>", "<b> is never closed", 2, 1),
+        ("<a></a><b/>", "There can only be one outermost element, and a second starts here", 1, 8),
+        ("hello", "Text cannot stand outside the outermost element", 1, 1),
+        ("<a/> tail", "Nothing but comments may follow the end of the outermost element", 1, 6),
+        ("</a>", "</a> closes a tag that was never opened", 1, 1),
+        ("<a x=1/>", "The value of x must be in quotes", 1, 6),
+        ("<a x=\"1\" x=\"2\"/>", "The attribute x is given twice in the same tag", 1, 10),
+        ("<a x=\"1\"y=\"2\"/>", "A space is needed before this attribute", 1, 9),
+        ("<a b>", "An = and a value in quotes are expected after the attribute b", 1, 5),
+        ("<a\n  x=\"1\"\n  y=\"never />", "The value of y is never closed with a quote", 3, 5),
+        ("<a x=\"<\"/>", "A < cannot be inside an attribute's value. Write &lt; instead", 1, 7),
+        ("<a>fish & chips</a>", "A & here does not start an entity such as &amp;. To write a real &, use &amp;", 1, 9),
+        ("<a>&nbsp;</a>", "&nbsp; is not an entity XML knows by itself. It knows &lt; &gt; &amp; &apos; and &quot;", 1, 4),
+        ("<a>&#xZZ;</a>", "A & here does not start a code such as &#38; or &amp;. To write a real &, use &amp;", 1, 4),
+        ("<a>1 < 2</a>", "A < here does not start a tag. To write a real <, use &lt;", 1, 6),
+        ("<1a/>", "A < here does not start a tag. To write a real <, use &lt;", 1, 1),
+        ("<a><!-- x -- y --></a>", "Two hyphens in a row cannot be inside a comment", 1, 11),
+        ("<a><!-- never", "This comment is never closed with -->", 1, 4),
+        ("<a>\n<![CDATA[ x </a>", "This CDATA is never closed with ]]>", 2, 1),
+        ("<a>]]></a>", "]]> cannot stand in text. Write ]]&gt; instead", 1, 4),
+        (" \n<a/>\n<?xml version=\"1.0\"?>", "<?xml ... ?> can only be at the very start", 3, 1),
+        ("<a><b/></a><!DOCTYPE a>", "<!DOCTYPE can only come once, before the outermost element", 1, 12),
+        ("<!-- only -->", "There is no element here. XML needs one outermost element", 1, 14),
+        ("<a>\u{1}</a>", "This character cannot be in XML", 1, 4),
+        ("<a>\u{1F600}é & b</a>", "A & here does not start an entity such as &amp;. To write a real &, use &amp;", 1, 7),
+        ("<a><![X[ ]]></a>", "After <! only a comment, CDATA or DOCTYPE can come", 1, 4),
+    ]
+    for (text, words, line, column) in mistakes {
+        let bad = tidy(text), wanted = "\(words) at line \(line), column \(column)."
+        if bad.text != wanted { print("     \(text.debugDescription) gave: \(bad.text)") }
+        check(bad.failed && bad.text == wanted && bad.status == "MISTAKE AT LINE \(line)" && shrink(text).text == wanted, "XML that is wrong is a plain failure with its line and column: \(words.prefix(50))")
+    }
+    check(mistakes.allSatisfy { XMLEvents.of($0.0) == nil }, "the system's XML reader refuses every one of those too")
+    check(tidy("").text.isEmpty && shrink(" \n ").status.isEmpty && !tidy("").failed, "nothing in gives nothing out")
+
+    // XML made by chance must mean the same after tidying and after shrinking.
+    var dice = Dice(state: 31), wrong: [String] = [], changed = 0
+    for _ in 0..<400 {
+        let xml = chanceXML(&dice)
+        guard let events = XMLEvents.of(xml) else {
+            wrong.append("not XML: " + xml)
+            continue
+        }
+        let neat = tidy(xml), small = shrink(xml)
+        if neat.failed || small.failed || XMLEvents.of(neat.text) != events || XMLEvents.of(small.text) != events || tidy(neat.text).text != neat.text || tidy(small.text).text != neat.text || small.text.count > xml.count {
+            wrong.append(xml)
+        }
+        if neat.text != xml { changed += 1 }
+    }
+    if !wrong.isEmpty { print("     wrong: \(wrong.prefix(2))") }
+    check(wrong.isEmpty && changed > 200, "400 pieces of XML made by chance read the same to the system's XML reader after tidying and after shrinking")
+
+    let deep = String(repeating: "<a>", count: 20_000) + String(repeating: "</a>", count: 20_000)
+    var nested = TextResult()
+    let tookDeep = seconds { nested = shrink(deep) }
+    check(nested.text == deep && tookDeep < 3 && tidy(String(repeating: "<a>", count: 300) + "<b/>" + String(repeating: "</a>", count: 300)).status == "VALID · 601 LINES", "tags 20,000 deep are no trouble")
+    let rows = (0..<12_000).map { "<row id=\"\($0)\"><name>Item &amp; number \($0)</name><price cur='EUR'>\($0).50</price><tags><t/><t/></tags></row>" }
+    let long = "<?xml version=\"1.0\"?>\n<table>" + rows.joined() + "</table>"
+    var big = TextResult(), back = TextResult()
+    let took = seconds { big = tidy(long) }
+    let tookBack = seconds { back = shrink(big.text) }
+    print("     \(Bytes.text(Int64(long.utf8.count))) of XML tidied into \(Bytes.text(Int64(big.text.utf8.count))) in \(String(format: "%.2f", took)) s, and shrunk again in \(String(format: "%.2f", tookBack)) s")
+    check(big.status == "VALID · 96003 LINES" && back.text == long.replacingOccurrences(of: "?>\n<table>", with: "?><table>") && big.text.contains("\n  <row id=\"11999\">\n    <name>Item &amp; number 11999</name>\n    <price cur='EUR'>11999.50</price>\n    <tags>\n      <t/>\n      <t/>\n    </tags>\n  </row>\n</table>") && took < 3 && tookBack < 3, "a megabyte of XML is tidied and shrunk again in good time")
+}
+
+/// The moment a clock in a time zone shows a date and time written as "2026-03-28 12:00".
+private func moment(_ written: String, _ zone: TimeZone) -> Date {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = zone
+    formatter.dateFormat = written.count > 16 ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm"
+    return formatter.date(from: written) ?? Date(timeIntervalSince1970: 0)
+}
+
+private func checkCronExplainer() {
+    let tool = CronExplainer()
+    let paris = TimeZone(identifier: "Europe/Paris")!, york = TimeZone(identifier: "America/New_York")!, utc = TimeZone(identifier: "UTC")!
+    let usual = moment("2026-11-15 13:00", paris)
+    func explain(_ line: String, now: Date = usual, zone: TimeZone = paris) -> TextResult {
+        tool.run(["line": line], Settings(for: tool.options), now: now, zone: zone)
+    }
+    func meaning(_ line: String) -> String { explain(line).text.components(separatedBy: "\n").first ?? "" }
+    /// The runs listed, without the heading.
+    func runs(_ line: String, _ now: String, _ zone: TimeZone = paris) -> [String] {
+        Array(explain(line, now: moment(now, zone), zone: zone).text.components(separatedBy: "\n").dropFirst(3))
+    }
+
+    let office = explain("*/15 9-17 * * 1-5")
+    print("     " + office.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(office.text == """
+    Every 15 minutes, from 9:00 to 17:59, Monday to Friday
+
+    Next runs, by the clock in Europe/Paris
+    Mon 16 Nov 2026  09:00  UTC+1
+    Mon 16 Nov 2026  09:15  UTC+1
+    Mon 16 Nov 2026  09:30  UTC+1
+    Mon 16 Nov 2026  09:45  UTC+1
+    Mon 16 Nov 2026  10:00  UTC+1
+    """ && office.status == "NEXT RUN IN 20 HOURS" && !office.failed, "Cron Explainer says what */15 9-17 * * 1-5 means in plain words, and lists the next five runs from a Sunday afternoon")
+    check(marked(office, .quiet) == ["Next runs, by the clock in Europe/Paris"], "the heading of the list is marked quiet")
+    let meanings: [(String, String)] = [
+        ("* * * * *", "Every minute"), ("*/5 * * * *", "Every 5 minutes"), ("0 * * * *", "Every hour, on the hour"),
+        ("30 * * * *", "Every hour, at 30 minutes past the hour"), ("0 0 * * *", "At 0:00, every day"), ("5 4 * * sun", "At 4:05, on Sundays"),
+        ("0 22 * * 1-5", "At 22:00, Monday to Friday"), ("0 9,12,17 * * *", "At 9:00, 12:00 and 17:00, every day"),
+        ("0 */2 * * *", "Every 2 hours, starting at 0:00"), ("0,30 9 * * *", "At 9:00 and 9:30, every day"),
+        ("*/7 * * * *", "Every 7 minutes, starting on the hour"), ("5-59/10 * * * *", "Every 10 minutes, starting at 5 minutes past the hour"),
+        ("10-20 3 * * *", "Every minute from 3:10 to 3:20"), ("15 9-11,14-17 * * MON-FRI", "Every hour from 9:15 to 11:15 and from 14:15 to 17:15, Monday to Friday"),
+        ("0 0 1 1 *", "At 0:00, on 1 January"), ("0 0 1,15 * *", "At 0:00, on the 1st and 15th of the month"),
+        ("0 8 1-7 * *", "At 8:00, from the 1st to the 7th of the month"), ("0 0 * * 6,0", "At 0:00, on Saturdays and Sundays"),
+        ("0 0 * * 5-7", "At 0:00, Friday to Sunday"), ("0 12 1 */3 *", "At 12:00, on the 1st of the month, in January, April, July and October"),
+        ("*/15 */6 * JUN-AUG *", "Every 15 minutes, in the hours that start at 0:00, 6:00, 12:00 and 18:00, from June to August"),
+        ("45 23 * 12 0", "At 23:45, on Sundays, in December"), ("0 0 22 * *", "At 0:00, on the 22nd of the month"),
+        ("0 0 13 * 5", "At 0:00, on the 13th of the month, and also on Fridays"),
+        ("0 0 */2 * 1", "At 0:00, on every 2nd day of the month, from the 1st, but only on Mondays"),
+        ("0 0 1-31 * 0-6", "At 0:00, every day"), ("@reboot", "Once, each time the computer starts"),
+    ]
+    let unclear = meanings.filter { meaning($0.0) != $0.1 }
+    for (line, _) in unclear { print("     \(line) gave: \(meaning(line))") }
+    check(unclear.isEmpty, "\(meanings.count) cron lines are each put into the words expected: steps, lists, ranges, single times, days and months")
+    let same = [("@yearly", "0 0 1 1 *"), ("@annually", "0 0 1 1 *"), ("@monthly", "0 0 1 * *"), ("@weekly", "0 0 * * 0"), ("@daily", "0 0 * * *"), ("@midnight", "0 0 * * *"), ("@hourly", "0 * * * *"), ("0 0 * JAN-MAR MON", "0 0 * 1-3 1"), ("0 0 * feb Sun", "0 0 * 2 7"), ("0 0 * * SAT,SUN", "0 0 * * 6,0"), ("0\t0   1 * *", "0 0 1 * *"), ("0 0 ? * 1", "0 0 * * 1")]
+    check(same.allSatisfy { explain($0.0).text == explain($0.1).text && !explain($0.0).failed }, "@daily and its kin, names such as JAN and MON in any capitals, 7 for Sunday and ? for * all read as the plain line they stand for")
+    check(explain("*/15 9-17 * * 1-5 /usr/bin/backup --all").text == office.text && explain("0 0 * * * root nightly").text == explain("0 0 * * *").text, "a command after the five fields is passed over")
+
+    check(runs("0 0 31 * *", "2026-11-15 13:00") == ["Thu 31 Dec 2026  00:00  UTC+1", "Sun 31 Jan 2027  00:00  UTC+1", "Wed 31 Mar 2027  00:00  UTC+2", "Mon 31 May 2027  00:00  UTC+2", "Sat 31 Jul 2027  00:00  UTC+2"], "the 31st skips the months that have none")
+    check(runs("0 0 30 * *", "2027-01-15 13:00") == ["Sat 30 Jan 2027  00:00  UTC+1", "Tue 30 Mar 2027  00:00  UTC+2", "Fri 30 Apr 2027  00:00  UTC+2", "Sun 30 May 2027  00:00  UTC+2", "Wed 30 Jun 2027  00:00  UTC+2"] && runs("59 23 28-31 2 *", "2027-01-15 13:00").prefix(3) == ["Sun 28 Feb 2027  23:59  UTC+1", "Mon 28 Feb 2028  23:59  UTC+1", "Tue 29 Feb 2028  23:59  UTC+1"], "the 30th skips February, and the end of February is the 28th or the 29th")
+    check(runs("0 0 29 2 *", "2026-11-15 13:00") == ["Tue 29 Feb 2028  00:00  UTC+1", "Sun 29 Feb 2032  00:00  UTC+1", "Fri 29 Feb 2036  00:00  UTC+1", "Wed 29 Feb 2040  00:00  UTC+1", "Mon 29 Feb 2044  00:00  UTC+1"] && explain("0 0 29 2 *").status == "NEXT RUN IN 1 YEAR", "the 29th of February runs in leap years only")
+    check(runs("0 0 29 2 *", "2095-06-01 12:00", utc) == ["Wed 29 Feb 2096  00:00  UTC", "Fri 29 Feb 2104  00:00  UTC", "Wed 29 Feb 2108  00:00  UTC", "Mon 29 Feb 2112  00:00  UTC", "Sat 29 Feb 2116  00:00  UTC"], "and knows that 2100 is not a leap year")
+    let never = explain("0 0 31 2 *")
+    check(never.text == "At 0:00, on 31 February\n\nIt never runs: no such date exists." && never.status == "NEVER RUNS" && !never.failed && explain("0 0 31 4,6,9,11 *").status == "NEVER RUNS", "a date that does not exist is said never to run")
+    check(runs("0 0 13 * 5", "2026-11-15 13:00") == ["Fri 20 Nov 2026  00:00  UTC+1", "Fri 27 Nov 2026  00:00  UTC+1", "Fri 04 Dec 2026  00:00  UTC+1", "Fri 11 Dec 2026  00:00  UTC+1", "Sun 13 Dec 2026  00:00  UTC+1"], "with a day of the month and a day of the week both set, either one will do: Fridays, and the 13th")
+    check(runs("0 0 */2 * 1", "2026-11-15 13:00") == ["Mon 23 Nov 2026  00:00  UTC+1", "Mon 07 Dec 2026  00:00  UTC+1", "Mon 21 Dec 2026  00:00  UTC+1", "Mon 11 Jan 2027  00:00  UTC+1", "Mon 25 Jan 2027  00:00  UTC+1"], "but a day field that starts with a star must agree as well, as cron has it: odd days that are Mondays")
+    check(runs("30 13 * * *", "2026-11-15 13:29:59").first == "Sun 15 Nov 2026  13:30  UTC+1" && runs("30 13 * * *", "2026-11-15 13:30").first == "Mon 16 Nov 2026  13:30  UTC+1" && explain("30 13 * * *", now: moment("2026-11-15 13:29:59", paris)).status == "NEXT RUN IN 1 SECOND", "a run at this very minute is not next; one a second away is")
+    check(runs("0 9 * * *", "2026-11-15 13:00", york) == ["Mon 16 Nov 2026  09:00  UTC-5", "Tue 17 Nov 2026  09:00  UTC-5", "Wed 18 Nov 2026  09:00  UTC-5", "Thu 19 Nov 2026  09:00  UTC-5", "Fri 20 Nov 2026  09:00  UTC-5"] && explain("0 9 * * *", zone: york).text.contains("by the clock in America/New_York\nSun 15 Nov 2026  09:00  UTC-5"), "the runs follow the clock and the time zone that are given")
+
+    // The days the clocks change in Paris: forward on 29 March 2026, back on 25 October.
+    check(runs("30 2 * * *", "2026-03-28 12:00").prefix(3) == ["Sun 29 Mar 2026  03:00  UTC+2", "Mon 30 Mar 2026  02:30  UTC+2", "Tue 31 Mar 2026  02:30  UTC+2"], "a job set for 2:30 on the night that hour is skipped runs as the clocks jump to 3:00")
+    check(runs("0 2,3 * * *", "2026-03-28 12:00").prefix(3) == ["Sun 29 Mar 2026  03:00  UTC+2", "Mon 30 Mar 2026  02:00  UTC+2", "Mon 30 Mar 2026  03:00  UTC+2"], "and runs once then, not twice, when it is also set for 3:00")
+    check(runs("*/30 * * * *", "2026-03-29 01:20") == ["Sun 29 Mar 2026  01:30  UTC+1", "Sun 29 Mar 2026  03:00  UTC+2", "Sun 29 Mar 2026  03:30  UTC+2", "Sun 29 Mar 2026  04:00  UTC+2", "Sun 29 Mar 2026  04:30  UTC+2"], "a job for every half hour simply has no 2:00 or 2:30 that night")
+    check(runs("30 2 * * *", "2026-10-24 12:00").prefix(3) == ["Sun 25 Oct 2026  02:30  UTC+2", "Mon 26 Oct 2026  02:30  UTC+1", "Tue 27 Oct 2026  02:30  UTC+1"], "a job set for 2:30 on the night that hour comes twice runs the first time only")
+    check(runs("*/30 * * * *", "2026-10-25 01:40") == ["Sun 25 Oct 2026  02:00  UTC+2", "Sun 25 Oct 2026  02:30  UTC+2", "Sun 25 Oct 2026  02:00  UTC+1", "Sun 25 Oct 2026  02:30  UTC+1", "Sun 25 Oct 2026  03:00  UTC+1"] && runs("0 * * * *", "2026-10-25 01:40").prefix(3) == ["Sun 25 Oct 2026  02:00  UTC+2", "Sun 25 Oct 2026  02:00  UTC+1", "Sun 25 Oct 2026  03:00  UTC+1"], "while a job with a star for the minute or the hour runs in both of the repeated hours")
+    check(runs("30 2 * * *", "2026-03-07 12:00", york).prefix(2) == ["Sun 08 Mar 2026  03:00  UTC-4", "Mon 09 Mar 2026  02:30  UTC-4"] && runs("30 1 * * *", "2026-10-31 12:00", york).prefix(2) == ["Sun 01 Nov 2026  01:30  UTC-4", "Mon 02 Nov 2026  01:30  UTC-5"], "the same holds on New York's own change days")
+    let howe = TimeZone(identifier: "Australia/Lord_Howe")!
+    check(runs("15 2 * * *", "2026-10-03 12:00", howe).prefix(2) == ["Sun 04 Oct 2026  02:30  UTC+11", "Mon 05 Oct 2026  02:15  UTC+11"], "and on Lord Howe Island, where the clocks move by half an hour")
+
+    // Against counting every minute the slow way, with no shortcuts, for lines made from every kind of field.
+    let minutes = ["*", "*/5", "0", "15,45", "10-20", "*/7", "3-59/11"], hours = ["*", "*/2", "9-17", "0", "6,18", "22-23"]
+    let days = ["*", "1", "15", "1-7", "*/2", "31", "29-31"], months = ["*", "1", "2", "*/3", "6-8", "DEC"], weekdays = ["*", "1-5", "0", "6,7", "MON", "*/2", "5"]
+    var dice = Dice(state: 5), wrong: [String] = [], counted = 0
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = utc
+    let start = moment("2026-11-15 13:07:30", utc), startSeconds = Int(start.timeIntervalSince1970)
+    for _ in 0..<300 {
+        let line = [minutes[dice.roll(7)], hours[dice.roll(6)], days[dice.roll(7)], months[dice.roll(6)], weekdays[dice.roll(7)]].joined(separator: " ")
+        guard let schedule = try? CronExplainer.read(line) else {
+            wrong.append("not read: " + line)
+            continue
+        }
+        var slow: [Int] = []
+        let midnight = startSeconds - startSeconds % 86400
+        search: for day in 0..<800 {
+            let parts = calendar.dateComponents([.month, .day, .weekday], from: Date(timeIntervalSince1970: Double(midnight + day * 86400)))
+            guard schedule.months[parts.month ?? 0], schedule.runs(day: parts.day ?? 0, weekday: (parts.weekday ?? 1) - 1) else { continue }
+            for minute in 0..<1440 where schedule.hours[minute / 60] && schedule.minutes[minute % 60] && midnight + day * 86400 + minute * 60 > startSeconds {
+                slow.append(midnight + day * 86400 + minute * 60)
+                if slow.count == 5 { break search }
+            }
+        }
+        let end = midnight + 800 * 86400
+        let quick = CronExplainer.next(schedule, after: start, in: utc, count: 5).map { Int($0.timeIntervalSince1970) }.filter { $0 < end }
+        if quick != slow { wrong.append(line) }
+        counted += slow.count
+    }
+    // And through both of Paris's change days, for lines that follow the clock, a minute at a time.
+    for (from, to) in [("2026-03-28 00:00", "2026-03-31 00:00"), ("2026-10-24 00:00", "2026-10-27 00:00")] {
+        calendar.timeZone = paris
+        let first = Int(moment(from, paris).timeIntervalSince1970), last = Int(moment(to, paris).timeIntervalSince1970)
+        for _ in 0..<40 {
+            let line = [["*", "*/5", "*/7", "*/20"][dice.roll(4)], hours[dice.roll(6)], days[dice.roll(5)], "*", weekdays[dice.roll(7)]].joined(separator: " ")
+            guard let schedule = try? CronExplainer.read(line) else { continue }
+            var slow: [Int] = []
+            for time in stride(from: first + 60, to: last, by: 60) {
+                let parts = calendar.dateComponents([.month, .day, .weekday, .hour, .minute], from: Date(timeIntervalSince1970: Double(time)))
+                if schedule.minutes[parts.minute ?? 0], schedule.hours[parts.hour ?? 0], schedule.months[parts.month ?? 0], schedule.runs(day: parts.day ?? 0, weekday: (parts.weekday ?? 1) - 1) { slow.append(time) }
+            }
+            let quick = CronExplainer.next(schedule, after: Date(timeIntervalSince1970: Double(first)), in: paris, count: 5000).map { Int($0.timeIntervalSince1970) }.filter { $0 < last }
+            if quick != slow { wrong.append("in Paris: " + line) }
+            counted += slow.count
+        }
+    }
+    if !wrong.isEmpty { print("     wrong: \(wrong.prefix(5))") }
+    print("     \(counted) runs found the slow way and the quick way")
+    check(wrong.isEmpty && counted > 10_000, "380 cron lines made by chance run at exactly the minutes found by trying every minute in turn, through both of Paris's change days too")
+
+    let mistakes: [(String, String, String)] = [
+        ("60 * * * *", "The minute field cannot be 60: minutes go from 0 to 59.", "BAD MINUTE"),
+        ("0 24 * * *", "The hour field cannot be 24: hours go from 0 to 23.", "BAD HOUR"),
+        ("0 0 0 * *", "The day of month field cannot be 0: days of the month go from 1 to 31.", "BAD DAY OF MONTH"),
+        ("0 0 * 13 *", "The month field cannot be 13: months go from 1 to 12.", "BAD MONTH"),
+        ("0 0 * * 8", "The day of week field cannot be 8: days of the week go from 0 to 7, where 0 and 7 are both Sunday.", "BAD DAY OF WEEK"),
+        ("0 0 * * FUN", "The day of week field has \"FUN\" in it, which is not a number or a name such as MON.", "BAD DAY OF WEEK"),
+        ("0 0 * JANUARY *", "The month field has \"JANUARY\" in it, which is not a number or a name such as FEB.", "BAD MONTH"),
+        ("x * * * *", "The minute field has \"x\" in it, which is not a number.", "BAD MINUTE"),
+        ("0 0 5-1 * *", "In the day of month field, the range 5-1 runs backwards.", "BAD DAY OF MONTH"),
+        ("*/0 * * * *", "In the minute field, the step in \"*/0\" must be a whole number, 1 or more.", "BAD MINUTE"),
+        ("0 1,,2 * * *", "The hour field has a comma with nothing beside it.", "BAD HOUR"),
+        ("0 0 L * *", "The day of month field has \"L\" in it. L, W and # belong to another kind of cron and are not read here.", "BAD DAY OF MONTH"),
+        ("0 0 * * 5#2", "The day of week field has \"5#2\" in it. L, W and # belong to another kind of cron and are not read here.", "BAD DAY OF WEEK"),
+        ("0 0 * *", "A cron line has five fields: minute, hour, day of month, month and day of week. This has 4.", "NOT A CRON LINE"),
+        ("@fortnightly", "\"@fortnightly\" is not one of cron's words. Those are @yearly, @monthly, @weekly, @daily, @hourly and @reboot.", "NOT A CRON WORD"),
+    ]
+    for (line, words, status) in mistakes {
+        let bad = explain(line)
+        if bad.text != words { print("     \(line) gave: \(bad.text)") }
+        check(bad.failed && bad.text == words && bad.status == status, "the bad line \(line) is a plain failure that names the field")
+    }
+    let withSeconds = explain("*/30 * * * * *"), withYears = explain("0 0 12 * * ? 2027")
+    check(withSeconds.failed && withSeconds.status == "SIX FIELDS" && withSeconds.text.hasPrefix("This has six fields. Lines with a field for seconds or for years are not read here") && withYears.failed && withYears.status == "SEVEN FIELDS", "a sixth field for seconds, or a seventh for years, is refused plainly")
+
+    let table = explain("# m h dom mon dow command\nMAILTO=me@example.com\n\n*/15 9-17 * * 1-5 /usr/bin/backup --all\n0 0 * * * root nightly\n61 * * * *\n@reboot start\n0 0 31 2 * never")
+    print("     " + table.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(table.text == """
+    */15 9-17 * * 1-5 /usr/bin/backup --all
+      Every 15 minutes, from 9:00 to 17:59, Monday to Friday
+      Next: Mon 16 Nov 2026  09:00  UTC+1
+
+    0 0 * * * root nightly
+      At 0:00, every day
+      Next: Mon 16 Nov 2026  00:00  UTC+1
+
+    61 * * * *
+      The minute field cannot be 61: minutes go from 0 to 59.
+
+    @reboot start
+      Once, each time the computer starts
+
+    0 0 31 2 * never
+      At 0:00, on 31 February
+      It never runs: no such date exists.
+    """ && table.status == "5 LINES · 1 MISTAKE" && !table.failed && marked(table, .quiet).count == 5, "a whole crontab is explained line by line, passing over its comments and settings")
+    check(explain("# only a comment").failed && explain("# only a comment").status == "NOT A CRON LINE" && explain("x\ny").failed && explain("x\ny").status == "2 LINES · 2 MISTAKES", "a crontab with no job in it, or with nothing right in it, is a failure")
+    check(explain("@reboot").status == "AT STARTUP" && !explain("@reboot").failed && explain("").text.isEmpty && explain(" \n ").status.isEmpty && !explain("").failed, "@reboot is explained with no times; nothing in gives nothing out")
+    var slowest = TextResult()
+    let took = seconds { slowest = explain((0..<300).map { "0 0 3\($0 % 2) 2 *" }.joined(separator: "\n") + "\n0 0 29 2 */7") }
+    check(slowest.status == "200 LINES" && slowest.text.hasSuffix("\n\nand 101 more lines") && took < 3, "a long crontab of dates that never come is explained in good time, 200 lines of it")
+}
+
+/// Runs some work on a thread with as small a stack as the app's own working threads have, to prove
+/// that deep nesting does not run it out of room there.
+private func onSmallStack<T>(_ work: @escaping () -> T) -> T? {
+    var result: T?
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        result = work()
+        done.signal()
+    }
+    thread.stackSize = 512 * 1024
+    thread.start()
+    done.wait()
+    return result
+}
+
+private func checkYAMLJSON() {
+    let tool = YAMLJSON()
+    func toJSON(_ text: String) -> TextResult { run(tool, ["text": text]) }
+    func toYAML(_ text: String) -> TextResult { run(tool, ["text": text], ["turn": "yaml"]) }
+    /// YAML read, and written as JSON on one line.
+    func small(_ yaml: String) -> String {
+        let read = toJSON(yaml)
+        guard !read.failed else { return "FAILED: " + read.text }
+        var reader = JSONReader(read.text)
+        return (try? reader.document().small()) ?? "NOT JSON: " + read.text
+    }
+
+    let sample = #"""
+    # A sample of most of YAML
+    %YAML 1.2
+    ---
+    name: Dotkit   # the app
+    version: 1.20
+    count: 007
+    big: 12345678901234567890
+    hex: 0x1F
+    octal: 0o17
+    float: +.5
+    exp: 1e3
+    neg: -12.50
+    yes_no: [yes, no, on, off, y, n]
+    bools: [true, True, FALSE, false]
+    nulls: [null, ~, Null, ]
+    empty:
+    quoted: "tab\there é \U0001F600 \x41 \"q\""
+    single: 'it''s # not a comment'
+    url: http://example.com:8080/a?b=c#d
+    time: 12:30:45
+    date: 2026-11-15
+    multi: this is
+      one line
+
+      after a break
+    literal: |
+      line one
+        indented
+      line three
+
+    folded: >-
+      these words
+      are joined
+
+      new paragraph
+    keep: |+
+      kept
+
+    strip: |-
+      no end
+    list:
+    - one
+    - two: 2
+      three: 3
+    - - nested
+      - list
+    -   key: v
+        other: w
+    map in map:
+      a:
+        b:
+          c: deep
+    flow: {a: 1, b: [x, y, {z: null}], "c d": 'e', f}
+    flow list: [a, b: c, [d]]
+    "quoted key": 1
+    ? explicit key
+    : explicit value
+    base: &base
+      host: localhost
+      port: 8080
+    dev:
+      <<: *base
+      port: 9090
+      extra: true
+    all:
+      <<: [*base, {zone: eu, host: other}]
+    alias: *base
+    anchored scalar: &txt hello
+    again: *txt
+    tagged: !!str 123
+    tagged int: !!int "42"
+    ...
+    ---
+    second: document
+    --- just text
+    --- |
+      block doc
+    """#
+    let read = toJSON(sample)
+    check(read.text == #"""
+    [
+      {
+        "name": "Dotkit",
+        "version": 1.20,
+        "count": 7,
+        "big": 12345678901234567890,
+        "hex": 31,
+        "octal": 15,
+        "float": 0.5,
+        "exp": 1e3,
+        "neg": -12.50,
+        "yes_no": [
+          "yes",
+          "no",
+          "on",
+          "off",
+          "y",
+          "n"
+        ],
+        "bools": [
+          true,
+          true,
+          false,
+          false
+        ],
+        "nulls": [
+          null,
+          null,
+          null
+        ],
+        "empty": null,
+        "quoted": "tab\there é \#u{1F600} A \"q\"",
+        "single": "it's # not a comment",
+        "url": "http://example.com:8080/a?b=c#d",
+        "time": "12:30:45",
+        "date": "2026-11-15",
+        "multi": "this is one line\nafter a break",
+        "literal": "line one\n  indented\nline three\n",
+        "folded": "these words are joined\nnew paragraph",
+        "keep": "kept\n\n",
+        "strip": "no end",
+        "list": [
+          "one",
+          {
+            "two": 2,
+            "three": 3
+          },
+          [
+            "nested",
+            "list"
+          ],
+          {
+            "key": "v",
+            "other": "w"
+          }
+        ],
+        "map in map": {
+          "a": {
+            "b": {
+              "c": "deep"
+            }
+          }
+        },
+        "flow": {
+          "a": 1,
+          "b": [
+            "x",
+            "y",
+            {
+              "z": null
+            }
+          ],
+          "c d": "e",
+          "f": null
+        },
+        "flow list": [
+          "a",
+          {
+            "b": "c"
+          },
+          [
+            "d"
+          ]
+        ],
+        "quoted key": 1,
+        "explicit key": "explicit value",
+        "base": {
+          "host": "localhost",
+          "port": 8080
+        },
+        "dev": {
+          "host": "localhost",
+          "port": 9090,
+          "extra": true
+        },
+        "all": {
+          "host": "localhost",
+          "port": 8080,
+          "zone": "eu"
+        },
+        "alias": {
+          "host": "localhost",
+          "port": 8080
+        },
+        "anchored scalar": "hello",
+        "again": "hello",
+        "tagged": "123",
+        "tagged int": 42
+      },
+      {
+        "second": "document"
+      },
+      "just text",
+      "block doc\n"
+    ]
+    """# && read.status == "4 DOCUMENTS · 115 LINES" && !read.failed, "YAML to JSON reads maps and lists by their indent and in brackets, every kind of text, anchors with their aliases and merges, and four documents as a list")
+    check(run(JSONFormatter(), ["text": read.text]).status == "VALID · 115 LINES" && systemJSON(read.text) != nil, "what it writes is valid JSON")
+
+    let kinds: [(String, String)] = [
+        ("null", "null"), ("~", "null"), ("Null", "null"), ("NULL", "null"), ("", "null"), ("true", "true"), ("True", "true"), ("TRUE", "true"),
+        ("false", "false"), ("False", "false"), ("FALSE", "false"), ("yes", "\"yes\""), ("no", "\"no\""), ("on", "\"on\""), ("off", "\"off\""),
+        ("y", "\"y\""), ("Yes", "\"Yes\""), ("nULL", "\"nULL\""), ("tRUE", "\"tRUE\""), ("0", "0"), ("7", "7"), ("-12", "-12"), ("+12", "12"),
+        ("007", "7"), ("12345678901234567890", "12345678901234567890"), ("0o17", "15"), ("0x1F", "31"), ("0xff", "255"),
+        ("0xFFFFFFFFFFFFFFFFFFFF", "1208925819614629174706175"), ("0o8", "\"0o8\""), ("0xZZ", "\"0xZZ\""), ("-0x1F", "\"-0x1F\""), ("1_000", "\"1_000\""),
+        ("0b101", "\"0b101\""), ("1.5", "1.5"), ("1.50", "1.50"), ("-0.0", "-0.0"), (".5", "0.5"), ("+.5", "0.5"), ("-.5", "-0.5"), ("5.", "5.0"),
+        ("1e3", "1e3"), ("1E+5", "1E+5"), ("1.5e-3", "1.5e-3"), ("00012.50", "12.50"), ("1e", "\"1e\""), (".", "\".\""), ("1.2.3", "\"1.2.3\""),
+        (".inf", "\".inf\""), ("-.INF", "\"-.INF\""), (".NaN", "\".NaN\""), ("12:30", "\"12:30\""), ("2026-11-15", "\"2026-11-15\""),
+        ("\"1\"", "\"1\""), ("'true'", "\"true\""), ("\"\"", "\"\""), ("!!str 123", "\"123\""), ("!!str true", "\"true\""), ("!!int \"42\"", "42"),
+        ("!!float 3", "3"), ("!custom 5", "5"), ("!!binary R0lG", "\"R0lG\""),
+    ]
+    let misread = kinds.filter { small("v: " + $0.0) != "{\"v\":\($0.1)}" || small("- " + $0.0) != "[\($0.1)]" || small("[" + $0.0 + "]") != ($0.0.isEmpty ? "[]" : "[\($0.1)]") }
+    for (yaml, _) in misread { print("     \(yaml) gave: \(small("v: " + yaml)) and \(small("[" + yaml + "]"))") }
+    check(misread.isEmpty, "\(kinds.count) values are each read by the core rules of YAML 1.2, as a map's value, a list's item and in brackets: yes, no, on and off stay words, and numbers keep their digits")
+
+    check(small("a: |\n  one\n   two\n\n  three\n\n\nb: 1") == #"{"a":"one\n two\n\nthree\n","b":1}"# && small("a: |-\n  one\n\nb: |+\n  one\n\n\nc: |+\n  last\n\n") == #"{"a":"one","b":"one\n\n\n","c":"last\n\n"}"#, "a block after | keeps its line breaks; - drops the one at the end and + keeps them all")
+    check(small("a: >\n  one\n  two\n\n  three\n    four\n    five\n  six\n") == #"{"a":"one two\nthree\n  four\n  five\nsix\n"}"# && small("a: >-\n\n  one\n  two\n\n\n  three") == #"{"a":"\none two\n\nthree"}"#, "a block after > joins its lines with spaces, except around empty lines and lines indented further")
+    check(small("a: |2\n    two more\n  base") == #"{"a":"  two more\nbase\n"}"# && small("- |2\n    in a list\n  base\n- >1\n   keep one\n  x") == #"["  in a list\nbase\n","  keep one\n x\n"]"# && small("a: | # a comment\n  text\nb: |\n\n# not text\nc: 1") == #"{"a":"text\n","b":"","c":1}"#, "the indent of a block can be given as a number; a comment may follow the sign, and a block may be empty")
+    check(small(#"a: "tab\there \u00e9 \U0001F600 \x41 \"q\" \\ \/ \0 \e \N \_ \L \P \ud83d\ude00""#) == "{\"a\":\"tab\\there é \u{1F600} A \\\"q\\\" \\\\ / \\u0000 \\u001b \u{85} \u{A0} \u{2028} \u{2029} \u{1F600}\"}" && small("a: 'it''s ''quoted'' \\n'") == #"{"a":"it's 'quoted' \\n"}"#, "double quotes take every code YAML has, and single quotes only a doubled quote")
+    check(small("a: \"one\n  two\n\n  three \\\n  four\"\nb: 'x\n  y'\nc: plain\n  text over\n\n  lines # comment\nd: 1") == #"{"a":"one two\nthree four","b":"x y","c":"plain text over\nlines","d":1}"#, "text in quotes or plain may run over lines, which join with a space; an empty line is a line break")
+    check(small("a: [1, two, 'three', \"four\", [5, [6]], {k: v, 'q': 7}, ]\nb: {x: 1, y: [2, 3], z: {w: null}, bare, \"j\":8}\nc: [\n  a, # note\n  b,\n  c: d\n]\nd: {\n  a: 1,\n  b: text over\n    lines\n}\ne: []\nf: {}\ng: [a:b, http://x.y/z?q=1, 'a, b']") == #"{"a":[1,"two","three","four",[5,[6]],{"k":"v","q":7}],"b":{"x":1,"y":[2,3],"z":{"w":null},"bare":null,"j":8},"c":["a","b",{"c":"d"}],"d":{"a":1,"b":"text over lines"},"e":[],"f":{},"g":["a:b","http://x.y/z?q=1","a, b"]}"#, "lists and maps in brackets nest, run over lines, take comments, and may end in a comma")
+    check(small("key:\n- a\n- b\nother:\n  - c\n  -\n    - d\n  - - e\n    - f\n  - g: 1\n    h: 2\n  -   i: 3\n      j: 4\nlast: x") == #"{"key":["a","b"],"other":["c",["d"],["e","f"],{"g":1,"h":2},{"i":3,"j":4}],"last":"x"}"#, "a list may sit at the indent of its key, and lists and maps may start on the line of a dash")
+    check(small("# top\na: 1 # one\n\n  # indented comment\nb: # nothing here\n  c: 2\n#d: 3\ne: a#b\nf: 'x' # y\n") == #"{"a":1,"b":{"c":2},"e":"a#b","f":"x"}"# && small("a: 1\r\nb:\r\n  - x\r\n  - y\r\n") == #"{"a":1,"b":["x","y"]}"# && small("\u{FEFF}a: 1") == #"{"a":1}"#, "comments are passed over, a # inside a word is not one, and Windows line breaks and a byte order mark are handled")
+    check(small("b: 2\na: 1\n10: ten\ntrue: yes\n~: nothing\n\"q\": 3\n? long key\n: 4\n? bare\n'': 5") == #"{"b":2,"a":1,"10":"ten","true":"yes","~":"nothing","q":3,"long key":4,"bare":null,"":5}"#, "keys keep their order and become text as they were written")
+
+    let merged = "base: &base\n  host: localhost\n  port: 8080\n  tags: &tags [a, b]\ndev:\n  port: 9090\n  <<: *base\n  extra: true\nlate:\n  <<: *base\n  port: 1\nboth:\n  <<: [{zone: eu, host: first}, *base]\n  tags: *tags\nflow: {<<: *base, port: 2}\ncopy: *base\nword: &w hello\nagain: [*w, *w]\n"
+    check(small(merged) == #"{"base":{"host":"localhost","port":8080,"tags":["a","b"]},"dev":{"port":9090,"host":"localhost","tags":["a","b"],"extra":true},"late":{"host":"localhost","port":1,"tags":["a","b"]},"both":{"zone":"eu","host":"first","port":8080,"tags":["a","b"]},"flow":{"host":"localhost","port":2,"tags":["a","b"]},"copy":{"host":"localhost","port":8080,"tags":["a","b"]},"word":"hello","again":["hello","hello"]}"#, "an alias stands for what its anchor holds, and << brings in the keys a map does not have itself, from one map or a list of them")
+    check(small("a: &x 1\nb: *x\n---\nc: &x 2\nd: *x") == #"[{"a":1,"b":1},{"c":2,"d":2}]"# && toJSON("a: &x 1\n---\nb: *x").failed && small("- &a first\n- &a second\n- *a") == #"["first","second","second"]"#, "anchors belong to their document, and a name used again takes its new meaning")
+    check(small("---\na: 1\n---\n- b\n...\n--- text\n---\n") == #"[{"a":1},["b"],"text",null]"# && toJSON("---\na: 1\n---\n- b").status == "2 DOCUMENTS · 8 LINES" && small("a: 1\n...\n") == #"{"a":1}"# && small("--- # only a mark\n") == "null" && small("# only a comment") == "null", "several documents become a list, one stays itself, and an empty one is null")
+    check(small("just text") == "\"just text\"" && small("42") == "42" && small("- 1\n- two") == "[1,\"two\"]" && small("[a, b]") == #"["a","b"]"# && small("{\"a\": [1, 2.50, true, null, \"x\\ny\"]}") == #"{"a":[1,2.50,true,null,"x\ny"]}"#, "a document may be one value, a list, or JSON itself")
+
+    let mistakes: [(String, String, Int)] = [
+        ("a: 1\nb: 2\na: 3", "The key \"a\" is written twice in the same map", 3),
+        ("a:\n  b: 1\n  b: 2", "The key \"b\" is written twice in the same map", 3),
+        ("a: 1\nb: c: d", "A second colon on this line would start another key. If the colon is part of the value, put the value in quotes", 2),
+        ("a:\n  b: 1\n    c: 2", "This line has a key of its own, but is indented as if it carried on the value above", 3),
+        ("a:\n  - x\n\ty: 1", "A tab cannot be used to indent a line. Use spaces", 3),
+        ("a: 1\n\nb: \"never closed\nc: 2", "This quote is never closed", 3),
+        ("a: [1, 2\nb: 3", "This [ is never closed with ]", 1),
+        ("a: 1\nb: [\"x\" \"y\"]", "A comma or ] is expected here", 2),
+        ("a:\n  - {b: 1", "This { is never closed with }", 2),
+        ("x: 1\ny: *nope", "There is no anchor &nope above for *nope to stand for", 2),
+        ("a: &a\n  b: *a", "The anchor &a is used inside itself, which JSON cannot hold", 2),
+        ("a: 1\n- b", "A list item cannot follow a key at the same indent. Indent it, or give it a key of its own", 2),
+        ("- a\n- b\nc: 1", "This line does not belong to what is above it. Check how far it is indented", 3),
+        ("a:\n  b: 1\n c: 2", "This line is indented further than the lines before it, and nothing above takes it", 3),
+        ("a: 1\nb", "A key and a colon are expected on this line", 2),
+        ("a: \"x\\q\"", "\\q is not a code that YAML knows. To write a real backslash in double quotes, use \\\\", 1),
+        ("a: |x\n  t", "After | or > only +, - and a number from 1 to 9 may come", 1),
+        ("a: 1\nb: @home", "A value cannot start with @. If it is text, put it in quotes", 2),
+        ("a: - b", "A list cannot start on the same line as its key. Start it on the next line", 1),
+        ("? [a, b]\n: v", "A key that is a list or a map cannot be written in JSON", 1),
+        ("{[a]: 1}", "A key that is a list or a map cannot be written in JSON", 1),
+        ("a: 1\n<<: 5", "After << a map is expected, or a list of maps, to take keys from", 2),
+        ("a: [1, 2] 3", "Something follows this list on the same line", 1),
+        ("a: \"b\": c", "A second colon here would make this text in quotes a key, which cannot be on the same line as another", 1),
+        ("a: [1,, 2]", "A value is expected before this comma", 1),
+        ("a: 1\nb: {x: 1 y: 2}", "A comma or } is expected here", 2),
+    ]
+    for (text, words, line) in mistakes {
+        let bad = toJSON(text)
+        if bad.text != "\(words), at line \(line)." { print("     \(text.debugDescription) gave: \(bad.text)") }
+        check(bad.failed && bad.text == "\(words), at line \(line)." && bad.status == "MISTAKE AT LINE \(line)", "YAML that is wrong is a plain failure that names the line: \(words.prefix(48))")
+    }
+
+    let source = #"""
+    {"name":"Dotkit","n":1.20,"big":12345678901234567890,"e":1E+5,"t":true,"f":false,"z":null,"empty":"","words":["yes","No","on","~","null","true","123","1.5","0x1F","1e3",".5","-","- x","a: b","a #b","#c","*x","&y","!z","|","> q","@h","`t","%p","[x","{y","x]","'s","\"d","a,b","x:y","x:","2026-11-15","12:30","1_000","0b101","é \#u{1F600}"," lead","trail ","tab\there","---","...","<<","=","plain words","-x","?y",":z","a\\b"],"multi":"line one\nline two\n","strip":"a\nb","keep":"a\n\n\n","lead":"  spaced first\nsecond","trailsp":"a \nb","crlf":"a\r\nb","blank":"\n\n","nested":{"list":[1,[2,[3,[]]],{"k":{}},{"a":1,"b":[true,null]}],"key: odd":1,"":2,"123":3,"true":4,"multi\nkey":5},"deep":[[["x"]]],"objs":[{"a":1,"b":2},{"c":{"d":"text\nblock\n"}}]}
+    """#
+    let written = toYAML(source)
+    print("     " + written.text.replacingOccurrences(of: "\n", with: "\n     "))
+    check(written.text == #"""
+    name: Dotkit
+    "n": 1.20
+    big: 12345678901234567890
+    e: 1E+5
+    t: true
+    f: false
+    z: null
+    empty: ""
+    words:
+      - "yes"
+      - "No"
+      - "on"
+      - "~"
+      - "null"
+      - "true"
+      - "123"
+      - "1.5"
+      - "0x1F"
+      - "1e3"
+      - ".5"
+      - "-"
+      - "- x"
+      - "a: b"
+      - "a #b"
+      - "#c"
+      - "*x"
+      - "&y"
+      - "!z"
+      - "|"
+      - "> q"
+      - "@h"
+      - "`t"
+      - "%p"
+      - "[x"
+      - "{y"
+      - x]
+      - "'s"
+      - "\"d"
+      - a,b
+      - x:y
+      - "x:"
+      - "2026-11-15"
+      - "12:30"
+      - "1_000"
+      - "0b101"
+      - é \#u{1F600}
+      - " lead"
+      - "trail "
+      - "tab\there"
+      - "---"
+      - "..."
+      - "<<"
+      - "="
+      - plain words
+      - -x
+      - ?y
+      - :z
+      - a\b
+    multi: |
+      line one
+      line two
+    strip: |-
+      a
+      b
+    keep: |+
+      a
+
+
+    lead: |2-
+        spaced first
+      second
+    trailsp: "a \nb"
+    crlf: "a\r\nb"
+    blank: "\n\n"
+    nested:
+      list:
+        - 1
+        - - 2
+          - - 3
+            - []
+        - k: {}
+        - a: 1
+          b:
+            - true
+            - null
+      "key: odd": 1
+      "": 2
+      "123": 3
+      "true": 4
+      "multi\nkey": 5
+    deep:
+      - - - x
+    objs:
+      - a: 1
+        b: 2
+      - c:
+          d: |
+            text
+            block
+    """# && written.status == "YAML · 99 LINES" && !written.failed, "JSON to YAML sets maps and lists out by indent, keeps keys in order and numbers as written, and writes text of several lines as a block")
+    check(systemJSON(toJSON(written.text).text) == systemJSON(source) && toJSON(written.text).text.contains("\"n\": 1.20,\n") && toJSON(written.text).text.contains("\"e\": 1E+5,\n"), "and reading that YAML gives the same JSON back")
+    let plainOnes = ["plain words", "x]", "a,b", "x:y", "é \u{1F600}", "-x", "?y", ":z", "a\\b", "it's", "say \"hi\"", "a#b", "50%", "x & y", "one two  three", "v1.2.3", "No.", "nulls", "True story", "0x", "1e", "+", "user@example.com", "C:\\dir"]
+    let quotedOnes = ["", "yes", "No", "ON", "off", "y", "N", "~", "null", "Null", "true", "FALSE", "123", "-1", "1.5", "+.5", "0x1F", "0o17", "1e3", ".inf", "-.INF", ".nan", "1_000", "0b101", "12:30", "1:30:00", "2026-11-15", "2026-11-15T10:00:00Z", "1,000", "-", "- x", "? x", ": x", "a: b", "x:", "a #b", "#c", "*x", "&y", "!z", "|", "> q", "@h", "`t", "%p", "[x", "{y", "'s", "\"d", ", x", " lead", "trail ", "tab\there", "---", "--- x", "...", "<<", "=", "\u{2028}", "a\u{85}b", "\u{FEFF}x", "\u{1}"]
+    check(plainOnes.allSatisfy { toYAML(CSVJSON.quoted($0)).text == $0 && toYAML("[" + CSVJSON.quoted($0) + "]").text == "- " + $0 } && quotedOnes.allSatisfy { toYAML(CSVJSON.quoted($0)).text.hasPrefix("\"") && toYAML("{\"k\":" + CSVJSON.quoted($0) + "}").text.hasPrefix("k: \"") }, "text is put in quotes only where it would be read as something else: \(plainOnes.count) kinds are written plain and \(quotedOnes.count) in quotes")
+    check((plainOnes + quotedOnes).allSatisfy { small(toYAML("[" + CSVJSON.quoted($0) + "," + CSVJSON.quoted($0) + "]").text) == "[" + CSVJSON.quoted($0) + "," + CSVJSON.quoted($0) + "]" && small(toYAML("{" + CSVJSON.quoted($0) + ":1}").text) == "{" + CSVJSON.quoted($0) + ":1}" }, "and every one of them comes back as the same text, as a value and as a key")
+    check(toYAML("\"two\\nlines\\n\"").text == "|\n  two\n  lines" && toYAML("{\"a\":\"x\\ny\",\"b\":\"x\\n\\ny\\n\\n\\n\",\"c\":[\" lead\\nnext\\n\"]}").text == "a: |-\n  x\n  y\nb: |+\n  x\n\n  y\n\n\nc:\n  - |2\n     lead\n    next" && toYAML("{\"a\":\"x \\ny\",\"b\":\"x\\r\\ny\",\"c\":\"\\n\\n\",\"d\":\"tab\\tin\\nblock\"}").text == "a: \"x \\ny\"\nb: \"x\\r\\ny\"\nc: \"\\n\\n\"\nd: |-\n  tab\tin\n  block", "a block is used only for text it hands back unchanged; lines that end in a space, and other line breaks, go in quotes")
+    check(toYAML("{}").text == "{}" && toYAML("[]").text == "[]" && toYAML("7").text == "7" && toYAML("null").text == "null" && toYAML("{\"a\":{},\"b\":[],\"c\":[{},[]]}").text == "a: {}\nb: []\nc:\n  - {}\n  - []", "an empty map and an empty list are written in brackets")
+    let cut = toYAML("{\"a\": [1,\n  2,\n"), twice = toYAML("{\"a\": 1, \"a\": 2}")
+    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "The JSON ends too soon at line 3, column 1." && twice.failed && twice.status == "CANNOT BE YAML" && twice.text == "The key \"a\" is written twice in the same object, which YAML does not allow.", "JSON with a mistake names its line and column, and a key written twice is refused")
+
+    // JSON made by chance, full of text that YAML would read as something else, must come back unchanged.
+    var dice = Dice(state: 808), wrong: [String] = [], blocks = 0
+    let words = ["a", "B", " ", " ", "é", "\u{1F600}", "yes", "no", "null", "~", "true", "12", "1.5", "- ", ": ", " #", "#", "\n", "\n", "\n\n", "\t", "\r\n", "\"", "'", "\\", ":", ",", "{", "[", "]", "}", "&a", "*a", "!t", "|", ">", "%", "@", "`", "---", "...", "<<", "=", "0x1F", "2026-11-15", "\u{2028}", "\u{85}", "\u{FEFF}", "\u{0}", "line", "word"]
+    for _ in 0..<600 {
+        let chance = chanceJSON(&dice, nothing: true, words: words)
+        let yaml = toYAML(chance)
+        let back = toJSON(yaml.text)
+        if yaml.failed || back.failed || systemJSON(back.text) != systemJSON(chance) || toYAML(back.text).text != yaml.text { wrong.append(chance + " as " + yaml.text) }
+        if yaml.text.contains("|") { blocks += 1 }
+    }
+    if !wrong.isEmpty { print("     wrong: \(wrong.prefix(3))") }
+    print("     \(blocks) of them had text written as a block")
+    check(wrong.isEmpty && blocks > 20, "600 pieces of JSON made by chance go to YAML and come back as the same JSON, and the YAML of that is the same YAML")
+    check(systemJSON(toJSON(toYAML(read.text).text).text) == systemJSON(read.text) && toYAML(toJSON(toYAML(read.text).text).text).text == toYAML(read.text).text, "YAML turned to JSON, to YAML and to JSON again is the same JSON")
+
+    // Anchors that stand for one another could make a few lines stand for millions.
+    let bomb = "a: &a [x, x, x, x, x, x, x, x, x, x]\n" + (0..<8).map { level in
+        let name = Character(UnicodeScalar(UInt8(98 + level))), below = Character(UnicodeScalar(UInt8(97 + level)))
+        return "\(name): &\(name) [" + [String](repeating: "*\(below)", count: 10).joined(separator: ", ") + "]\n"
+    }.joined()
+    var burst = TextResult()
+    let tookBomb = seconds { burst = toJSON(bomb) }
+    check(burst.failed && burst.text.hasPrefix("The aliases here repeat one another more than can be written out, at line ") && tookBomb < 1, "aliases that multiply without end are refused, at once")
+    let nests = [String(repeating: "[", count: 400) + String(repeating: "]", count: 400), (0..<400).map { String(repeating: " ", count: $0) + "k:" }.joined(separator: "\n"), (0..<400).map { String(repeating: " ", count: $0 * 2) + "-" }.joined(separator: "\n")]
+    check(nests.allSatisfy { toJSON($0).failed && toJSON($0).text.hasPrefix("This is nested too deeply, at line ") }, "brackets, maps and lists 400 deep are refused plainly")
+    let deepest = [String(repeating: "[", count: 99) + "x" + String(repeating: "]", count: 99), (0..<99).map { String(repeating: " ", count: $0) + "k:" }.joined(separator: "\n") + " v", (0..<99).map { String(repeating: " ", count: $0 * 2) + "-" }.joined(separator: "\n") + " v"]
+    let fits = onSmallStack { deepest.map { toJSON($0) } } ?? []
+    let nested = String(repeating: "{\"a\":[", count: 250) + "1" + String(repeating: "]}", count: 250)
+    let others = onSmallStack { [toYAML(nested), toJSON(toYAML(String(repeating: "[", count: 90) + "1" + String(repeating: "]", count: 90)).text), run(PlistJSON(), ["text": nested], ["turn": "plist"]), run(XMLFormatter(), ["text": String(repeating: "<a>", count: 5000) + String(repeating: "</a>", count: 5000)])] } ?? []
+    check(fits.count == 3 && fits.allSatisfy { !$0.failed && $0.status.hasPrefix("JSON · ") } && others.count == 4 && others.allSatisfy { !$0.failed }, "nesting 99 deep is read on a thread with a small stack, as the app's are; so is JSON 500 deep written as YAML and as a property list")
+
+    let rows = (0..<9000).map { "- id: \($0)\n  name: \"Item \($0)\"\n  tags: [a, b, c]\n  price: \($0).50\n  note: |\n    two lines\n    of text\n  owner: {name: Ada, admin: true}\n" }.joined()
+    var big = TextResult(), back = TextResult(), again = TextResult()
+    let took = seconds { big = toJSON(rows) }
+    let tookBack = seconds { back = toYAML(big.text) }
+    let tookAgain = seconds { again = toJSON(back.text) }
+    print("     \(Bytes.text(Int64(rows.utf8.count))) of YAML to JSON in \(String(format: "%.2f", took)) s, \(Bytes.text(Int64(big.text.utf8.count))) of JSON to YAML in \(String(format: "%.2f", tookBack)) s, and back in \(String(format: "%.2f", tookAgain)) s")
+    check(big.status == "JSON · 135002 LINES" && again.text == big.text && back.text.hasPrefix("- id: 0\n  name: Item 0\n  tags:\n    - a\n    - b\n    - c\n  price: 0.50\n  note: |\n    two lines\n    of text\n  owner:\n    name: Ada\n    admin: true\n- id: 1\n") && took < 4 && tookBack < 4 && tookAgain < 4, "a megabyte of YAML goes to JSON, to YAML and to JSON again unchanged, in good time")
+    check(toJSON("").text.isEmpty && toYAML(" \n ").status.isEmpty && !toJSON("").failed, "nothing in gives nothing out")
+}
+
+/// YAML, XML and property lists put together by chance from their own signs. Whatever comes of it,
+/// the tools must neither crash nor let through what is wrong.
+private func checkByChance() {
+    var dice = Dice(state: 1234)
+    func texts(_ bits: [String], _ count: Int, _ most: Int) -> [String] {
+        (0..<count).map { _ in (0..<dice.roll(most)).map { _ in bits[dice.roll(bits.count)] }.joined() }
+    }
+    func small(_ json: String) -> String? {
+        var reader = JSONReader(json)
+        return try? reader.document().small()
+    }
+
+    // YAML: what is read must be JSON, and must come back the same through YAML written from it.
+    let yaml = YAMLJSON()
+    let yamlBits = [
+        "- ", "- ", "? ", ": ", ": ", ":", "a", "b", "key", "1", "2.5", "true", "~", "no", " ", " ", "  ", "    ", "\n", "\n", "\n", "\n  ", "\n    ", "\t", "&a ", "*a", "<<: ", "|", ">", "|+", ">-", "|2",
+        "[", "]", "{", "}", ",", ", ", "\"", "\"", "'", "\\", "\\n", "\\u00e9", "#", " #", "---", "---\n", "...", "!!str ", "!t ", "%", "@", "é", "\u{1F600}", "x y", "0x1F", "-", "\r\n",
+    ]
+    var wrong: [String] = [], good = 0
+    for text in texts(yamlBits, 12_000, 30) {
+        let read = run(yaml, ["text": text])
+        if read.failed {
+            if read.text.isEmpty || !read.status.hasPrefix("MISTAKE AT LINE ") { wrong.append("no words for " + text.debugDescription) }
+            continue
+        }
+        guard !read.text.isEmpty else { continue }
+        good += 1
+        guard let json = small(read.text) else {
+            wrong.append("not JSON from " + text.debugDescription)
+            continue
+        }
+        let written = run(yaml, ["text": read.text], ["turn": "yaml"])
+        let back = run(yaml, ["text": written.text])
+        if written.failed || back.failed || small(back.text) != json { wrong.append("not the same back from " + text.debugDescription + " as " + written.text.debugDescription) }
+    }
+    if !wrong.isEmpty { print("     " + wrong.prefix(4).joined(separator: "\n     ")) }
+    print("     of 12,000 texts of chance YAML, \(good) could be read")
+    check(wrong.isEmpty && good > 2000, "12,000 texts put together by chance from YAML's own signs: each is refused in words with its line, or read into JSON that comes back the same through YAML")
+
+    // XML: what is let through must be what the system's reader lets through, and mean the same after.
+    let xml = XMLFormatter()
+    let xmlBits = [
+        "<a>", "<a>", "</a>", "</a>", "<b x=\"1\">", "</b>", "<c/>", "<c y='2' z=\"3\"/>", "text", "t", " ", " ", "\n", "&amp;", "&lt;", "&#65;", "&", "<", ">", "<!-- c -->", "<![CDATA[x<y]]>",
+        "<?pi d?>", "<!DOCTYPE a>", "\"", "'", "=", "x", "/", "<a ", "-->", "]]>", "<a", "é", "<d></d>", "--",
+    ]
+    var laxer: [String] = [], stricter: [String] = [], changed: [String] = [], valid = 0
+    for body in texts(xmlBits, 12_000, 14) {
+        // Half of them are given an outermost element, or few would be XML at all.
+        let text = (dice.roll(8) == 0 ? "<?xml version=\"1.0\"?>" : "") + (dice.roll(2) == 0 ? "<r>" + body + "</r>" : body)
+        guard text.contains(where: { !$0.isWhitespace }) else { continue }
+        let tidied = run(xml, ["text": text]), events = XMLEvents.of(text)
+        if tidied.failed {
+            if events != nil { stricter.append(text) }
+            if tidied.text.isEmpty || !tidied.status.hasPrefix("MISTAKE AT LINE ") { changed.append("no words for " + text) }
+            continue
+        }
+        valid += 1
+        if events == nil { laxer.append(text) }
+        let shrunk = run(xml, ["text": text], ["do": "shrink"])
+        if XMLEvents.of(tidied.text) != events || XMLEvents.of(shrunk.text) != events || run(xml, ["text": tidied.text]).text != tidied.text { changed.append(text) }
+    }
+    for (name, list) in [("let through, but not by the system", laxer), ("refused, but not by the system", stricter), ("changed", changed)] where !list.isEmpty {
+        print("     \(name): " + list.prefix(4).map(\.debugDescription).joined(separator: "  "))
+    }
+    print("     of 12,000 texts of chance XML, \(valid) were XML")
+    check(laxer.isEmpty && stricter.isEmpty && changed.isEmpty && valid > 300, "12,000 texts put together by chance from XML's own signs: the same ones are let through as by the system's XML reader, and those read the same to it after tidying and shrinking")
+
+    // Property lists: what is read must be what the system's own reader finds.
+    let plist = PlistJSON()
+    let plistBits = [
+        "<plist>", "</plist>", "<dict>", "<dict>", "</dict>", "</dict>", "<key>k</key>", "<key>a b</key>", "<key>é</key>", "<string>s</string>", "<string>two words</string>", "<string/>",
+        "<integer>1</integer>", "<integer>-7</integer>", "<real>1.5</real>", "<true/>", "<false/>", "<array>", "</array>", "<array/>", "<dict/>", " ", "\n", "x", "<integer>x</integer>", "<key>", "</key>", "&amp;",
+    ]
+    var differs: [String] = [], readable = 0
+    for body in texts(plistBits, 12_000, 12) {
+        let text = "<plist>" + body + "</plist>"
+        let read = run(plist, ["text": text]), system = systemPlist(text)
+        if read.failed {
+            if read.text.isEmpty { differs.append("no words for " + text) }
+            continue
+        }
+        readable += 1
+        guard let mine = small(read.text) else {
+            differs.append("not JSON from " + text)
+            continue
+        }
+        // The system's reader lets a key be written twice, keeping one of them; that case is passed over.
+        guard !hasRepeatedKey(read.text) else { continue }
+        if let system, system != systemJSON(read.text) { differs.append(text) }
+        let again = run(plist, ["text": run(plist, ["text": read.text], ["turn": "plist"]).text])
+        if again.failed || small(again.text) != mine { differs.append("not the same back from " + text) }
+    }
+    if !differs.isEmpty { print("     differs: " + differs.prefix(4).map(\.debugDescription).joined(separator: "  ")) }
+    print("     of 12,000 chance property lists, \(readable) could be read")
+    check(differs.isEmpty && readable > 300, "12,000 property lists put together by chance: those that can be read give the values the system's own reader finds, and come back the same through a property list written from them")
+}
+
+/// Whether some map in JSON has the same key twice, which the system's readers settle in their own way.
+private func hasRepeatedKey(_ json: String) -> Bool {
+    var reader = JSONReader(json)
+    guard let value = try? reader.document() else { return false }
+    func repeated(_ value: JSONValue) -> Bool {
+        switch value {
+        case .object(let pairs): return Set(pairs.map(\.key)).count != pairs.count || pairs.contains { repeated($0.value) }
+        case .array(let items): return items.contains(where: repeated)
+        case .plain: return false
+        }
+    }
+    return repeated(value)
 }

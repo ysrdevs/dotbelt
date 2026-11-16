@@ -4,7 +4,7 @@ import Foundation
 /// add it here.
 enum DeveloperShelf {
     static let tools: [Tool] = [
-        JSONFormatter(), DiffChecker(), Base64(), URLEncoder(), RegexTester(), JWTDecoder(), TimestampConverter(),
-        HashGenerator(), PasswordGenerator(), UUIDGenerator(), CSVJSON(), CleanLinks(),
+        JSONFormatter(), XMLFormatter(), DiffChecker(), Base64(), URLEncoder(), RegexTester(), JWTDecoder(), TimestampConverter(),
+        HashGenerator(), PasswordGenerator(), UUIDGenerator(), CSVJSON(), YAMLJSON(), PlistJSON(), NumberBases(), CronExplainer(), CleanLinks(),
     ]
 }
