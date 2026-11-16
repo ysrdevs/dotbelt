@@ -63,5 +63,6 @@ enum ScreensShelf {
             id: "text-to-speech", name: "Text to Speech", summary: "Hear text read aloud, or save it as a sound file.",
             group: .text, symbol: "person.wave.2.fill", words: ["speak", "say", "voice", "read aloud", "narrate", "audio", "tts", "m4a", "aiff"]
         )),
+        ScreenTool(info: Asking.info),
     ]
 }

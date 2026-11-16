@@ -69,6 +69,7 @@ enum Screens {
         case "large-files": LargeFilesScreen()
         case "text-to-speech": SpeakScreen()
         case "redact-image": RedactImageScreen()
+        case "ask-document": AskScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)

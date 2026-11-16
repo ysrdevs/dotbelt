@@ -250,7 +250,8 @@ func checkText() {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return Int(seed >> 33) % below
         }
-        let tools = TextShelf.tools.compactMap { $0 as? TextTool }
+        // The tools that wait for a button take a while each time, and have checks of their own.
+        let tools = TextShelf.tools.compactMap { $0 as? TextTool }.filter { $0.button == nil }
         var runs = 0, bad: [String] = []
         for round in 0..<400 {
             var input = (0..<pick(60)).map { _ in bits[pick(bits.count)] }.joined()
@@ -298,6 +299,8 @@ func checkText() {
     checkFindReplace()
     checkMarkdown()
     checkMarkdownByChance()
+    checkTranslate()
+    checkSummarize()
 }
 
 /// The stretches of a result that are marked.
@@ -5419,4 +5422,399 @@ private func checkMarkdownByChance() {
     thread.start()
     done.wait()
     check(small.count == 5 && small.allSatisfy { !$0.isEmpty } && small[2].components(separatedBy: "<em>").count == 10_001, "quotes, lists, emphasis, pictures and brackets thousands deep are read on a thread with a small stack, as the app's are")
+}
+
+// MARK: Translate and Summarize
+
+/// What may be written on the display.
+private let displayLetters = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:-+=%/!?'\"()&#_<>×→✓·")
+
+/// Waits for something done on another thread. The main thread's own queue is kept turning
+/// meanwhile, as the Mac's translator needs.
+private func attend(_ done: DispatchSemaphore) {
+    while done.wait(timeout: .now() + .milliseconds(5)) == .timedOut { RunLoop.main.run(mode: .default, before: Date()) }
+}
+
+private func checkTranslate() {
+    section("Translate")
+    let tool = Translate()
+
+    // The languages.
+    let french = Translate.languages(mac: Locale(identifier: "fr_FR")), home = Translate.languages(mac: Locale(identifier: "en_US"))
+    let far = Translate.languages(mac: Locale(identifier: "cy_GB")), island = Translate.languages(mac: Locale(identifier: "zh_TW"))
+    check(french.first?.code == "fr" && french[1].code == "en" && french.count == 26 && Set(french.map(\.code)).count == 26 && Array(home.map(\.code).prefix(4)) == ["en", "es", "fr", "de"]
+        && far == Translate.known && island.first?.code == "zh-Hant", "the Mac's own language is offered first, then the most used, none twice")
+    check(Translate.language("FR")?.name == "French" && Translate.language("pt-BR")?.code == "pt" && Translate.language("zh_TW")?.code == "zh-Hant" && Translate.language("zh-CN")?.code == "zh-Hans"
+        && Translate.language("japanese")?.code == "ja" && Translate.language("Chinese")?.code == "zh-Hans" && Translate.language("no")?.code == "nb" && Translate.language("xx") == nil
+        && Translate.language("") == nil, "a language can be given by its code, with or without a country, or by its name")
+    if case .pick(let to) = tool.options[0].kind, case .pick(let from) = tool.options[1].kind {
+        check(to.count == 26 && to.first?.0 == tool.options[0].start && from.count == 27 && from.first?.0 == "detect" && tool.options[1].start == "detect" && tool.button == "Translate",
+              "it starts out translating into the Mac's own language, from whatever language the text is in")
+    }
+    let pairs = Translate.known.flatMap { from in Translate.known.map { Translate.status(from, $0) } }
+    check(pairs.allSatisfy { $0.count <= 32 && $0.allSatisfy(displayLetters.contains) } && Translate.status(Translate.known[0], Translate.known[2]) == "ENGLISH → FRENCH"
+        && pairs.contains("TRADITIONAL CHINESE → PORTUGUESE"), "any two languages fit on the display")
+    let samples = [
+        ("en", "The cat sat on the mat."), ("en", "Open the door"), ("fr", "Le chat est sur le tapis."), ("es", "El gato está en la alfombra."), ("de", "Der Hund schläft im Garten."),
+        ("ja", "猫はマットの上に座った。"), ("zh-Hans", "这只猫坐在垫子上。"), ("zh-Hant", "這隻貓坐在墊子上。"), ("ru", "Привет"), ("sv", "Tack så mycket"), ("it", "Grazie mille"), ("hi", "नमस्ते"),
+    ]
+    let missed = samples.filter { Translate.detect($0.1, mac: ["en-US"])?.code != $0.0 }
+    check(missed.isEmpty && Translate.detect("12345 !?", mac: ["en-US"]) == nil, "the language of a text is made out, even of a short one\(missed.isEmpty ? "" : ": not \(missed.map(\.1))")")
+
+    // Taking a text apart and putting it back, with capitals standing in for a translation.
+    func redo(_ text: String, _ change: (String) -> String = { $0 }) -> String {
+        let plan = TranslatePlan(text)
+        return plan.rebuilt(with: plan.units.map { change(plan.words(of: $0)) })
+    }
+    let letter = "Dear Anna,\r\n\r\n  - Bring the red folder\r\n  - 2 tickets (row 14)\r\n\t* and the keys \r\n\r\n1. First point\r\n2) Second point\r\n> A quoted line\r\n## A heading\r\n[ ] Buy milk\r\n\r\n12:30 – 14:00\r\n---\r\nSee you soon.  "
+    let shouted = "DEAR ANNA,\r\n\r\n  - BRING THE RED FOLDER\r\n  - 2 TICKETS (ROW 14)\r\n\t* AND THE KEYS \r\n\r\n1. FIRST POINT\r\n2) SECOND POINT\r\n> A QUOTED LINE\r\n## A HEADING\r\n[ ] BUY MILK\r\n\r\n12:30 – 14:00\r\n---\r\nSEE YOU SOON.  "
+    check(redo(letter) == letter && redo(letter) { $0.uppercased() } == shouted && !TranslatePlan(letter).subtitles && TranslatePlan(letter).units.count == 10,
+          "line breaks, indents, list marks and lines with no words in them stay exactly where they were")
+
+    let srt = "1\n00:00:01,000 --> 00:00:03,500\nWhere were you last night?\n\n2\n00:00:04,000 --> 00:00:07,250\nBecause somebody broke into the shop\nand took everything from the till.\n\n3\n00:00:08,000 --> 00:00:10,000\n- Who's there?\n- It's only me.\n\n4\n00:00:11,000 --> 00:00:12,000\n<i>The door creaks open.</i>\n\n5\n00:00:13,000 --> 00:00:14,000\n♪ ♪\n"
+    let srtShouted = "1\n00:00:01,000 --> 00:00:03,500\nWHERE WERE YOU LAST NIGHT?\n\n2\n00:00:04,000 --> 00:00:07,250\nBECAUSE SOMEBODY BROKE INTO THE SHOP\nAND TOOK EVERYTHING FROM THE TILL.\n\n3\n00:00:08,000 --> 00:00:10,000\n- WHO'S THERE?\n- IT'S ONLY ME.\n\n4\n00:00:11,000 --> 00:00:12,000\n<i>THE DOOR CREAKS OPEN.</i>\n\n5\n00:00:13,000 --> 00:00:14,000\n♪ ♪\n"
+    let plan = TranslatePlan(srt)
+    check(plan.subtitles && plan.units.count == 5 && plan.words(of: plan.units[1]) == "Because somebody broke into the shop and took everything from the till."
+        && plan.words(of: plan.units[4]) == "The door creaks open.", "in subtitles the rows of one line are read as one, a row for each speaker apart, and tags are set aside")
+    check(redo(srt) == srt && redo(srt) { $0.uppercased() } == srtShouted, "and only the spoken lines change: the numbers and the times stay exactly as they were")
+    let vtt = "WEBVTT - Trailer\n\nNOTE made by hand\nfor the checks\n\nSTYLE\n::cue { color: yellow }\n\nintro\n00:01.000 --> 00:04.000 line:0 position:20%\n<v Anna>Hello there, old friend.\n\n01:02:05.000 --> 01:02:09.000\nIt has been\nfar too long.\n"
+    let vttShouted = "WEBVTT - Trailer\n\nNOTE made by hand\nfor the checks\n\nSTYLE\n::cue { color: yellow }\n\nintro\n00:01.000 --> 00:04.000 line:0 position:20%\n<v Anna>HELLO THERE, OLD FRIEND.\n\n01:02:05.000 --> 01:02:09.000\nIT HAS BEEN\nFAR TOO LONG.\n"
+    check(TranslatePlan(vtt).subtitles && redo(vtt) == vtt && redo(vtt) { $0.uppercased() } == vttShouted, "the same goes for .vtt subtitles, with their heading, notes, styles, names and places on screen")
+    check(TranslatePlan.isTimes("00:00:01,000 --> 00:00:03,500") && TranslatePlan.isTimes("  1:02.5 --> 1:04.25 align:start") && !TranslatePlan.isTimes("the arrow --> points right")
+        && !TranslatePlan.isTimes("12:30 – 14:00"), "a line of times is told from a line that only looks like one")
+
+    let folded = "The committee met on Tuesday to discuss the budget for the\ncoming year, and after a long debate it agreed to raise spending\non roads by twelve percent.\n\nMilk\nEggs\nTwo loaves of bread\nThe Old Mill, 4 River Lane, Port Ellery, where the road ends\nAnna Lindqvist\n"
+    let unfolded = TranslatePlan(folded)
+    check(unfolded.units.map(\.count) == [3, 1, 1, 1, 1, 1] && redo(folded) == folded && unfolded.words(of: unfolded.units[0]).hasSuffix("spending on roads by twelve percent."),
+          "a sentence folded over several lines is read as one, and comes back folded the same; short lines and names stay lines of their own")
+    let rows = TranslatePlan.rows("un deux trois quatre cinq six sept", like: [TranslatePlan.share("one two three four five"), TranslatePlan.share("six seven")])
+    let few = TranslatePlan.rows("Oui", like: [9, 9, 9]), wide = TranslatePlan.rows("誰かが店に侵入したからです、そしてレジからすべてを取り出した。", like: [36, 34])
+    check(rows == ["un deux trois quatre cinq", "six sept"] && few.count == 3 && few.joined() == "Oui" && wide.count == 2 && wide.joined() == "誰かが店に侵入したからです、そしてレジからすべてを取り出した。"
+        && wide.allSatisfy { !$0.isEmpty && !"、。".contains($0.first!) }, "a translation is folded into as many rows as the lines it came from, between words where there are any")
+
+    // Long text goes in stretches, and nothing falls between them.
+    func bare(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    let long = (1...80).map { "Item \($0 + 100) is ready, and the committee agreed on Tuesday to raise spending on roads by twelve percent." }.joined(separator: " ")
+    let stretches = TranslatePlan.cut(long, limit: TranslatePlan.most)
+    let word = String(repeating: "a", count: 5000), kana = String(repeating: "これは長い文です。", count: 120)
+    let chopped = TranslatePlan.cut(word, limit: 600), wideCut = TranslatePlan.cut(kana, limit: 600)
+    check(stretches.count > 10 && stretches.allSatisfy { TranslatePlan.weight($0) <= TranslatePlan.most && $0.hasSuffix("percent.") } && bare(stretches.joined(separator: " ")) == long,
+          "a long paragraph is handed over in stretches that end where sentences do, and put end to end they are the paragraph again (\(long.count) letters in \(stretches.count))")
+    check(chopped.count == 9 && chopped.joined() == word && wideCut.allSatisfy { TranslatePlan.weight($0) <= 600 } && wideCut.joined().filter { !$0.isWhitespace } == kana && TranslatePlan.cut("Short.", limit: 600) == ["Short."],
+          "a word with no end to it, and writing with no spaces, are cut to fit too, with nothing lost")
+
+    // What needs no translator.
+    let nothing = run(tool, ["text": ""]), blank = run(tool, ["text": " \n\t "])
+    check(nothing.text.isEmpty && nothing.status.isEmpty && !nothing.failed && blank.text.isEmpty && blank.status.isEmpty && !blank.failed, "given nothing, it gives nothing back")
+    // Real translating, on this Mac.
+    let first = run(tool, ["text": "The cat is black.\nThe dog is white."], ["to": "fr"])
+    if first.failed, ["NEEDS MACOS 26", "NOT ON THIS MAC"].contains(first.status) {
+        print("     NOT CHECKED: nothing can be translated here: \(first.text)")
+        return
+    }
+    print("     into French: \(first.text.debugDescription)")
+    let same = run(tool, ["text": "Good morning, how are you today?"], ["to": "en"]), unknown = run(tool, ["text": "Good morning."], ["to": "xx"])
+    let digits = run(tool, ["text": "12345\n---\n😀"], ["to": "fr"])
+    check(digits.text == "12345\n---\n😀" && digits.status == "NOTHING TO TRANSLATE" && !digits.failed, "with no words to translate it says so, and gives back what it was given")
+    check(same.text == "Good morning, how are you today?" && same.status == "ALREADY IN ENGLISH" && !same.failed, "text already in the language asked for is left alone, and that is said")
+    check(unknown.failed && unknown.status == "NO SUCH LANGUAGE" && unknown.text.contains("\"xx\" is not a language"), "a language it does not know is refused plainly: \(unknown.text)")
+    let lines = first.text.components(separatedBy: "\n").map { $0.lowercased() }
+    check(!first.failed && first.status == "ENGLISH → FRENCH" && lines.count == 2 && lines[0].contains("chat") && lines[0].contains("noir") && lines[1].contains("chien") && lines[1].contains("blanc"),
+          "English is made out and put into French, line for line, and the display says the two languages")
+    let back = run(tool, ["text": "Le chat est noir."], ["to": "en", "from": "fr"]), found = run(tool, ["text": "Le chat est noir."], ["to": "English"])
+    check(back.status == "FRENCH → ENGLISH" && back.text.lowercased().contains("cat") && back.text.lowercased().contains("black") && found.text == back.text && found.status == back.status,
+          "French comes back into English, whether the language is given or made out: \(back.text)")
+    let japanese = run(tool, ["text": "The weather is fine today."], ["to": "ja"])
+    check(japanese.status == "ENGLISH → JAPANESE" && japanese.text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) } && !japanese.text.contains("weather"), "and into Japanese: \(japanese.text)")
+
+    // The shape of the text is kept.
+    let spanish = run(tool, ["text": letter], ["to": "es"])
+    print("     the letter in Spanish: \(spanish.text.debugDescription)")
+    let was = Prose.pieces(letter), now = Prose.pieces(spanish.text)
+    let leads = ["", "", "  - ", "  - ", "\t* ", "", "1. ", "2) ", "> ", "## ", "[ ] ", "", "12:30 – 14:00", "---", ""]
+    check(spanish.status == "ENGLISH → SPANISH" && now.count == was.count && zip(was, now).allSatisfy { $0.ending == $1.ending && $0.line.isEmpty == $1.line.isEmpty }
+        && zip(now, leads).allSatisfy { $0.line.hasPrefix($1) } && now[3].line.contains("14") && now[4].line.hasSuffix(" ") && !now[4].line.hasSuffix("  ") && spanish.text.hasSuffix("  ") && !spanish.text.hasSuffix("   ")
+        && now[12].line == was[12].line && now[2].line != was[2].line && now[14].line != was[14].line && !spanish.text.contains("Bring"),
+          "a letter with a list in it comes back with every line break, indent and mark where it was")
+
+    // Subtitles.
+    let german = run(tool, ["text": srt], ["to": "de", "from": "en"])
+    print("     the subtitles in German: \(german.text.debugDescription)")
+    let old = srt.components(separatedBy: "\n"), new = german.text.components(separatedBy: "\n")
+    let spoken: Set<Int> = [2, 6, 7, 11, 12, 16]
+    check(german.status == "ENGLISH → GERMAN" && new.count == old.count && old.indices.allSatisfy { spoken.contains($0) ? new[$0] != old[$0] && !new[$0].isEmpty : new[$0] == old[$0] },
+          "only the spoken lines of an .srt are translated: its numbers, times and empty lines are the same to the letter")
+    check(new.count == old.count && new[11].hasPrefix("- ") && new[12].hasPrefix("- ") && new[16].hasPrefix("<i>") && new[16].hasSuffix("</i>") && new[6].lowercased().contains("weil")
+        && !german.text.contains("shop") && !german.text.contains("Where"), "a line of two rows stays two rows, each speaker keeps a row, and the slanting tags stay round the words")
+    let frenchTitles = run(tool, ["text": vtt], ["to": "fr"])
+    let oldTitles = vtt.components(separatedBy: "\n"), newTitles = frenchTitles.text.components(separatedBy: "\n")
+    print("     the .vtt in French: \(newTitles.enumerated().filter { [10, 13, 14].contains($0.offset) }.map(\.element))")
+    check(frenchTitles.status == "ENGLISH → FRENCH" && newTitles.count == oldTitles.count && oldTitles.indices.allSatisfy { [10, 13, 14].contains($0) ? newTitles[$0] != oldTitles[$0] : newTitles[$0] == oldTitles[$0] }
+        && newTitles[10].hasPrefix("<v Anna>") && !newTitles[13].isEmpty && !newTitles[14].isEmpty, "and of a .vtt: its heading, notes, styles and times are untouched, and the speaker's name tag stays")
+
+    // Long text is not cut off. One paragraph of this length, handed over whole, comes back short.
+    var whole = TextResult()
+    let took = seconds { whole = run(tool, ["text": long], ["to": "fr", "from": "en"]) }
+    let kept = (101...180).filter { whole.text.contains("\($0)") }.count
+    print(String(format: "     %d letters of English put into French in %.1f s, %.0f letters a second: %d of 80 numbered sentences came through", long.count, took, Double(long.count) / max(took, 0.01), kept))
+    check(kept == 80 && !whole.text.contains("\n") && whole.text.count > long.count * 3 / 4 && whole.text.lowercased().contains("pour cent"), "a long paragraph is translated to its end, with every sentence there")
+
+    // Pairs that cannot be done.
+    let chinese = run(tool, ["text": "这只猫坐在垫子上。"], ["to": "zh-Hant"])
+    check(chinese.failed && chinese.status == "CANNOT BE TRANSLATED" && chinese.text == "This Mac cannot translate Chinese (Simplified) into Chinese (Traditional).", "two languages the Mac cannot put one into the other are refused plainly: \(chinese.text)")
+
+    // Asked again while still at work: the older run gives up, and only the newer one answers.
+    let many = (1...40).map { "Sentence \($0) says that the boats are in the harbour and the weather is fine." }.joined(separator: "\n")
+    var older = TextResult(text: "unset"), olderTook = 0.0
+    let done = DispatchSemaphore(value: 0), began = Date()
+    Thread.detachNewThread {
+        older = tool.run(["text": many], Settings(for: tool.options, ["to": "fr", "from": "en"]))
+        olderTook = Date().timeIntervalSince(began)
+        done.signal()
+    }
+    let waited = DispatchSemaphore(value: 0)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { waited.signal() }
+    attend(waited)
+    let newer = run(tool, ["text": "Good night."], ["to": "fr", "from": "en"])
+    attend(done)
+    print(String(format: "     the older run gave up after %.1f s; the newer one said \"%@\"", olderTook, newer.text))
+    check(older.text.isEmpty && older.status.isEmpty && !older.failed && olderTook < 8 && newer.text.lowercased().contains("nuit") && newer.status == "ENGLISH → FRENCH",
+          "asked again before it has answered, the older run gives up and only the newer one answers")
+}
+
+/// A made-up annual report with definite names and numbers in it, for seeing what a summary keeps
+/// and whether it makes anything up.
+private let bakeryReport = """
+Harbour Lane Bakery: Annual Report for 2031
+
+The new shop
+
+Harbour Lane Bakery opened its third shop on 3 March 2031, on Quay Street in Port Ellery. Fitting it out cost 184,000 pounds, which was 9,000 pounds under the budget the owners had agreed. Marta Okonjo is the manager of the Quay Street shop. She had managed the Market Square shop since 2024, and Tomas Reyes was promoted to manage Market Square in her place. In its first ten months the Quay Street shop served about 310 customers a day, a little more than had been hoped for.
+
+Sales
+
+Sales for the year came to 1,420,000 pounds, up 18 percent on 2030. Bread made up 46 percent of sales, cakes 31 percent and coffee the remaining 23 percent. The best single day was 21 December, when the three shops together took 14,300 pounds. The quietest week was the second week of February, when snow closed the Hill Road shop for two days. Sourdough loaves were again the best seller, at about 2,900 loaves a week across the three shops.
+
+People
+
+The bakery now employs 37 people, of whom 12 are bakers. Staff turnover fell from 22 percent to 15 percent over the year. In April the owners raised the starting wage to 13.50 pounds an hour. Two apprentices, trained together with Port Ellery College, finished their first year and both have been offered permanent jobs. Rosa Lindqvist, the head baker, completed twenty years with the bakery in August.
+
+Costs
+
+Flour prices rose by 11 percent over the year. In September the bakery switched its main flour supplier from Northgate Mills to Calder and Sons, which saves about 6,500 pounds a year. Electricity cost 58,000 pounds, a rise of 4,000 pounds, mostly because of the new ovens on Quay Street. Rent for the three shops together was 96,000 pounds, the same as the year before.
+
+Equipment
+
+Two deck ovens were bought from Hallam Engineering for 42,000 pounds and installed at Quay Street before it opened. In June the old delivery van was replaced with an electric one. The old van was sold for 3,800 pounds. The electric van covers about 70 miles a day and is charged overnight at the Hill Road shop.
+
+Customers
+
+The loyalty card, introduced in 2029, now has 6,200 members. In October the bakery asked 480 customers what they thought of it, and 91 percent said they would recommend it to a friend. The most common complaint was the lunchtime queue at the Market Square shop. A second till will be added there in the spring.
+
+Food safety and waste
+
+All three shops were inspected by the council in May and again in October, and each kept the top hygiene rating of 5. Unsold bread is given to the Ellery Food Bank at the end of each day. In 2031 that came to 4.1 tonnes. Waste sent to landfill fell by 12 percent.
+
+Looking ahead
+
+The owners, Priya Nair and Daniel Whitcombe, plan to open a fourth shop in 2033, but only if the Quay Street shop makes a profit in its second year. They have set aside 60,000 pounds towards it. No dividend was paid in 2031. The owners chose to keep the money in the business.
+"""
+
+/// A made-up history of the same bakery, a paragraph for each year from `first` to 2031. Most years
+/// hold small things. Five hold what matters: the founding, the fire, the sale, and the second and
+/// third shops.
+private func bakeryHistory(from first: Int) -> String {
+    let names = ["Agnes Thorne", "Bill Castellan", "Dora Finch", "Emil Novak", "Greta Hale", "Hugh Penrose", "Ines Calder", "Jack Morrow", "Lena Whit", "Milo Draper", "Nora Sedge", "Owen Tarrant"]
+    let small: [(Int, String) -> String] = [
+        { n, who in "\(who) joined as an apprentice at the age of \(15 + n % 4) and proved quick with the ovens." },
+        { n, _ in "A hard winter closed the coast road for \(4 + n % 9) days, and bread was carried to the villages by sledge." },
+        { n, _ in "The price of a large loaf rose by \(1 + n % 3) pence, and there were grumbles at the counter for a week." },
+        { _, who in "The shop front was repainted in green and gold by \(who), who would take no payment but bread." },
+        { n, _ in "Water got into the cellar in the autumn rains and spoiled \(6 + n % 11) sacks of flour." },
+        { n, _ in "The rye loaf took the county prize at the summer show, for the \(n % 2 == 0 ? "second" : "first") time." },
+        { n, _ in "A strike at Northgate Mills left the bakery short of flour for \(3 + n % 6) days." },
+        { n, who in "\(who) drove the delivery round every morning that year, \(20 + n % 15) miles before breakfast." },
+        { n, _ in "The town council asked for \(200 + n * 10 % 300) rolls a day for the school, and the order has been kept ever since." },
+        { _, _ in "A new mixer was put in, which did in ten minutes what had taken two bakers half an hour." },
+        { n, who in "\(who) married in the spring, and the wedding cake stood \(3 + n % 3) tiers high in the window for a week." },
+        { n, _ in "The harbour festival brought more visitors than ever, and the bakery sold \(900 + n * 37 % 800) pasties in three days." },
+        { _, _ in "The old coal store was cleared out and made into a room where the bakers could sit and eat." },
+        { n, who in "\(who) kept the accounts that year, and found the bakery had made a profit of \(2 + n % 7),\(100 + n * 53 % 900) pounds." },
+        { n, _ in "The cat that had kept the mice down for \(9 + n % 6) years died, and a tabby kitten was found to take its place." },
+        { _, _ in "A second till was put in at the counter, and the queue on Saturday mornings no longer reached the street." },
+    ]
+    let great = [
+        first: "Harbour Lane Bakery was founded in \(first) by Edith Marlow, who baked her first loaves in a rented cellar on Harbour Lane in Port Ellery, with one coal oven and a handcart to sell them from. She was twenty-three, and had borrowed forty pounds from an aunt to buy the oven. Within the year she was selling two hundred loaves a day, and the cellar had a queue up its steps before dawn. Everything the bakery later became began in that cellar.",
+        1978: "In March 1978 a fire that began in the flour store burned the bakery to the ground. Nobody was hurt, but the ovens, the shop and ninety years of recipe books were lost in a single night. For a time it was thought the bakery would never open again. The town raised 11,000 pounds, the bakers worked for months without wages from a borrowed kitchen, and the bakery was rebuilt on the same spot and open again within a year. It was the worst year in its history, and the one the town remembers best.",
+        1995: "In 1995 the Marlow family, who had owned the bakery since its founding, sold it to its head baker, Samuel Okonjo, for a price that neither side ever told. He had started there as an apprentice at sixteen. The sale ended more than a century of one family's ownership, and many feared the bakery would change. It did not: Samuel Okonjo kept every recipe and every member of staff.",
+        2012: "In 2012 the bakery opened a second shop, on Hill Road, and took on nine more people to run it. It was the first time in its history that the bakery had sold bread anywhere but Harbour Lane, and the decision was argued over for two years before it was taken. The Hill Road shop paid for itself in eighteen months.",
+        2031: "In 2031 the bakery opened its third shop, on Quay Street, and its sales for the year passed 1,420,000 pounds for the first time. It now employs 37 people, in three shops, and bakes more bread in a morning than Edith Marlow's cellar did in a month. The owners plan a fourth shop in 2033.",
+    ]
+    let years = (first...2031).map { year -> String in
+        let n = year - first
+        return "\(year). " + (great[year] ?? small[(n * 7) % small.count](n, names[(n * 5) % names.count]) + " " + small[(n * 11 + 3) % small.count](n + 1, names[(n * 3 + 1) % names.count]))
+    }
+    return "The Story of Harbour Lane Bakery\n\n" + years.joined(separator: "\n\n")
+}
+
+/// The numbers written in a text, such as "1,420,000", "13.50" and "2031".
+private func numbers(in text: String) -> [String] {
+    var found: [String] = [], current = ""
+    for letter in text + " " {
+        if letter.isNumber || (",.".contains(letter) && !current.isEmpty) {
+            current.append(letter)
+        } else if !current.isEmpty {
+            found.append(current.trimmingCharacters(in: CharacterSet(charactersIn: ",.")))
+            current = ""
+        }
+    }
+    return found
+}
+
+/// What a summary says that its text did not: numbers that are nowhere in the text, and words with a
+/// capital letter in the middle of a sentence, as names have, that are nowhere in it either. Headings
+/// are the summary's own words, and only their numbers are looked at.
+private func invented(in summary: String, of text: String) -> [String] {
+    let known = Set(numbers(in: text)), plain = text.lowercased()
+    var strange = numbers(in: summary).filter { !known.contains($0) }
+    for line in summary.split(whereSeparator: \.isNewline) where ".!?".contains(line.last ?? " ") {
+        var opening = true, word = ""
+        for letter in line + " " {
+            if letter.isLetter || letter == "'" || letter == "’" {
+                word.append(letter)
+                continue
+            }
+            if !opening, word.count > 2, word.first?.isUppercase == true, !plain.contains(word.lowercased()) { strange.append(word) }
+            if !word.isEmpty { opening = false }
+            if ".!?:".contains(letter) { opening = true }
+            word = ""
+        }
+    }
+    return strange
+}
+
+private func checkSummarize() {
+    section("Summarize")
+    let tool = Summarize()
+
+    // What needs no model.
+    check(Summarize.words(in: "one two  three\nfour") == 4 && Summarize.words(in: "これは長い文です。") == 4 && Summarize.words(in: bakeryReport) > 500, "words are counted, two characters to a word where there are no spaces")
+    let statuses = [Summarize.status(parts: 1, from: 1305, to: 62), Summarize.status(parts: 5, from: 12400, to: 180), Summarize.status(parts: 12, from: 123_456, to: 1234), Summarize.status(parts: 240, from: 1_234_567, to: 12_345)]
+    check(statuses == ["1,305 → 62 WORDS", "IN 5 PARTS · 12,400 → 180 WORDS", "12 PARTS · 123,456 → 1,234 WORDS", "240 PARTS · 1,234,567 → 12,345"] && statuses.allSatisfy { $0.count <= 32 && $0.allSatisfy(displayLetters.contains) },
+          "the display says how much went in and came out, and in how many parts, and it fits")
+    check(Summarize.tidy("* **One**  \n\n2. Two\n-  - Three \n", as: .points) == "- One\n- Two\n- Three" && Summarize.tidy("**Sales**  \nText one.\n\n  \n\n## Staff\nText two.\n\nAnd so\n", as: .detailed) == "Sales\nText one.\n\nStaff\nText two."
+        && Summarize.tidy("  One sentence. \n", as: .short) == "One sentence.", "what the model writes is made plain: no stars or signs, a dash before each point, one empty line between parts, no heading left hanging")
+    let ending = Summarize.finished(String(repeating: "A whole sentence. ", count: 60) + "And one that is cut", most: 200)
+    check(ending.hasSuffix("A whole sentence.") && ending.count == 18 * 60 - 1 && Summarize.finished("Short and with no stop", most: 200) == "Short and with no stop", "when it has written all it may, a last sentence left unfinished is taken off")
+    let empty = run(tool, ["text": " \n "]), brief = run(tool, ["text": "The shop opens at nine."])
+    check(empty.text.isEmpty && empty.status.isEmpty && !empty.failed && brief.text == "The shop opens at nine." && brief.status == "ALREADY SHORT" && !brief.failed, "nothing gives nothing, and a text of a few words is given back as it is")
+    if case .pick(let forms) = tool.options[0].kind {
+        check(forms.map(\.0) == ["short", "points", "detailed"] && tool.options[0].start == "short" && tool.button == "Summarize", "it offers a few sentences, a list of points or a fuller account, and starts with the first")
+    }
+
+    // A long text in parts, with a stand-in for the model that only keeps count.
+    let paragraphs = (1...60).map { "Day \($0). " + String(repeating: "The ship held its course and the crew kept to their work. ", count: 6) }
+    let voyage = paragraphs.joined(separator: "\n\n")
+    let parts = Summarize.cut(voyage, most: 1000), sizes = parts.map { MacModel.size(of: $0) }
+    check(parts.count == 8 && sizes.allSatisfy { $0 <= 1000 } && (sizes.min() ?? 0) > 700 && parts.joined(separator: "\n") == paragraphs.joined(separator: "\n") && parts.allSatisfy { $0.hasPrefix("Day ") },
+          "a long text is cut into parts of much the same size where its paragraphs end, with nothing left out (\(MacModel.size(of: voyage)) of the model's pieces as \(sizes))")
+    let line = paragraphs.joined(separator: " "), giant = String(repeating: "a", count: 9000)
+    let cutLine = Summarize.cut(line, most: 1000), cutWord = Summarize.cut(giant, most: 1000)
+    check(cutLine.count > 5 && cutLine.allSatisfy { MacModel.size(of: $0) <= 1000 } && cutLine.joined().filter { !$0.isNewline } == line && cutWord.count > 2 && cutWord.joined().filter { !$0.isNewline } == giant,
+          "a text with no paragraphs is cut where its sentences end, and one with no sentences anywhere")
+    var asked: [(rules: String, text: String, most: Int)] = []
+    func standIn(_ rules: String, _ text: String, _ most: Int) throws -> String {
+        asked.append((rules, text, most))
+        return "Noted: " + text.prefix(12)
+    }
+    let once = try? Summarize.shorten(bakeryReport, as: .short, ask: standIn)
+    let direct = asked
+    asked = []
+    let inParts = try? Summarize.shorten(voyage, as: .points, room: 2200, ask: standIn)
+    let notes = asked
+    check(once?.parts == 1 && direct.count == 1 && direct[0].text == bakeryReport && direct[0].rules == Summarize.rules(for: .short) && direct[0].rules.contains("Use only what the text says")
+        && direct[0].most == Summarize.most(for: .short), "a text of a few pages is handed to the model whole, with the rule to use only what it says")
+    check(inParts?.parts == parts.count && notes.count == parts.count + 1 && notes.dropLast().map(\.text) == parts && notes[0].rules.hasPrefix("The user gives part 1 of \(parts.count)")
+        && notes.last?.text.components(separatedBy: "\n\n").count == parts.count && notes.last?.rules.hasPrefix(Summarize.rules(for: .points)) == true && notes.last?.rules.contains("a retelling of one long piece") == true && notes.last?.rules.contains("Write \(parts.count) points, one for each paragraph in turn") == true
+        && notes[0].rules.contains("say how it begins") && notes[parts.count - 1].rules.contains("say how it ends") && !notes[1].rules.contains("say how it"),
+          "a longer one is retold part by part, and the retelling is then made short in its place")
+    asked = []
+    let deep = try? Summarize.shorten(String(repeating: voyage + "\n\n", count: 30), as: .short, room: 1500) { rules, text, most in
+        asked.append((rules, text, most))
+        return rules.hasPrefix("The user gives part") ? String(text.prefix(200)) : "done"
+    }
+    check(deep?.text == "done" && (deep?.parts ?? 0) > 100 && asked.count > (deep?.parts ?? 0) + 2 && asked.allSatisfy { MacModel.size(of: $0.text) <= 400 }, "with a great many parts the retelling is retold in turn, until it can be read at once (\(deep?.parts ?? 0) parts, asked \(asked.count) times)")
+    var tries = 0
+    let squeezed = try? Summarize.shorten(voyage, as: .short) { _, text, _ in
+        tries += 1
+        if MacModel.size(of: text) > 700 { throw MacModel.TooLong() }
+        return "fits"
+    }
+    var refusal = ""
+    do { _ = try Summarize.shorten(voyage, as: .short) { _, _, _ in throw MacModel.TooLong() } } catch { refusal = error.localizedDescription }
+    check(squeezed?.text == "fits" && (squeezed?.parts ?? 0) > 10 && tries > (squeezed?.parts ?? 0) + 1 && refusal == "This text is too long for the Mac's language model, even in parts.", "should the model find a part too much after all, less is tried at a time (\(squeezed?.parts ?? 0) parts in the end), and failing that it says so plainly")
+    var again: [String] = []
+    let firm = try? Summarize.shorten(bakeryReport, as: .detailed) { rules, _, most in
+        again.append(rules)
+        return again.count == 1 ? String(repeating: "Day by day it goes on. ", count: most / 4) + "And then it is cut" : "A heading\nAll of it in two sentences. No more."
+    }
+    check(again.count == 2 && again[1].hasPrefix(Summarize.firmer) && firm?.text == "A heading\nAll of it in two sentences. No more.", "a fuller account that runs on until it is cut off is asked for again, more firmly")
+
+    // The model itself.
+    if let missing = MacModel.missing {
+        let refused = run(tool, ["text": bakeryReport])
+        check(refused.failed && refused.text == missing && refused.status == "NOT ON THIS MAC", "with no language model on this Mac it says why in a sentence")
+        print("     NOT CHECKED: nothing is made short here: \(missing)")
+        return
+    }
+    let length = Summarize.words(in: bakeryReport)
+    print("     the model can hold \(MacModel.room) pieces at once; the report is \(length) words, about \(MacModel.size(of: bakeryReport)) pieces")
+    let main = ["1,420,000", "18 percent", "Quay Street", "37", "2033", "184,000", "third shop", "fourth shop"]
+    var shorts: [TextResult] = [], times: [Double] = []
+    for _ in 0..<3 { times.append(seconds { shorts.append(run(tool, ["text": bakeryReport])) }) }
+    let short = shorts[0]
+    print("     short (\(times.map { String(format: "%.1f s", $0) }.joined(separator: ", "))): \(short.text)")
+    let sentences = short.text.components(separatedBy: ". ").count
+    check(shorts.allSatisfy { !$0.failed && Summarize.words(in: $0.text) < length / 5 && !$0.text.contains("\n") } && (2...4).contains(sentences) && short.status.hasSuffix(" WORDS") && short.status.hasPrefix("\(length) → "),
+          "the report is made short: a paragraph of a few sentences, under a fifth as long (\(short.status))")
+    check(shorts.allSatisfy { made in main.filter { made.text.contains($0) }.count >= 3 }, "three times running it keeps the main facts: \(main.filter { short.text.contains($0) })")
+    check(shorts.allSatisfy { invented(in: $0.text, of: bakeryReport).isEmpty }, "and says no number and no name that the report did not: \(shorts.flatMap { invented(in: $0.text, of: bakeryReport) })")
+
+    var points = TextResult(), full = TextResult()
+    let pointsTook = seconds { points = run(tool, ["text": bakeryReport], ["as": "points"]) }, fullTook = seconds { full = run(tool, ["text": bakeryReport], ["as": "detailed"]) }
+    print(String(format: "     points (%.1f s, %@):\n%@\n     detailed (%.1f s, %@):\n%@", pointsTook, points.status, points.text, fullTook, full.status, full.text))
+    let listed = points.text.components(separatedBy: "\n")
+    check(!points.failed && (3...8).contains(listed.count) && listed.allSatisfy { $0.hasPrefix("- ") && !$0.hasPrefix("- -") && $0.count > 12 } && Summarize.words(in: points.text) < length / 2
+        && main.filter { points.text.contains($0) }.count >= 4 && invented(in: points.text, of: bakeryReport).isEmpty, "as points it is a list of three to eight, a dash before each, with the main facts and nothing made up")
+    let blocks = full.text.components(separatedBy: "\n\n").map { $0.components(separatedBy: "\n") }
+    check(!full.failed && (3...8).contains(blocks.count) && blocks.allSatisfy { $0.count == 2 && $0[0].count < 60 && !".:".contains($0[0].last ?? ".") && $0[1].count > 60 } && !full.text.contains("*") && !full.text.contains("#"),
+          "as a fuller account it has three to eight plain headings, each with a paragraph under it")
+    check(Summarize.words(in: full.text) > Summarize.words(in: points.text) && Summarize.words(in: full.text) < length * 4 / 5 && main.filter { full.text.contains($0) }.count >= 6
+        && full.text.contains("Priya Nair") && invented(in: full.text, of: bakeryReport).isEmpty, "it is longer than the points and shorter than the report, reaches the report's last part, keeps more of the facts and makes none up: \(invented(in: full.text, of: bakeryReport))")
+
+    // A text longer than the model can hold: 151 years of history, a paragraph a year.
+    let history = bakeryHistory(from: 1881)
+    var story = TextResult()
+    let storyTook = seconds { story = run(tool, ["text": history], ["as": "points"]) }
+    print(String(format: "     a history of %d words, about %d pieces, in %.1f s (%@):\n%@", Summarize.words(in: history), MacModel.size(of: history), storyTook, story.status, story.text))
+    check(MacModel.size(of: history) > MacModel.room && !story.failed && story.status.hasPrefix("IN ") && story.status.contains(" PARTS · ") && story.status.count <= 32, "a text too long for the model at once is done in parts, and the display says so: \(story.status)")
+    check(story.text.contains("1881") && story.text.contains("Edith Marlow") && story.text.contains("1978") && story.text.contains("fire") && (story.text.contains("Quay Street") || story.text.contains("1,420,000")),
+          "what it says comes from the start, the middle and the end of the long text: the founding, the fire and the third shop")
+    check(invented(in: story.text, of: history).isEmpty, "and none of its numbers or names is made up: \(invented(in: story.text, of: history))")
+
+    // Asked again while still at work.
+    var older = TextResult(text: "unset"), olderTook = 0.0
+    let done = DispatchSemaphore(value: 0), began = Date()
+    Thread.detachNewThread {
+        older = tool.run(["text": bakeryReport], Settings(for: tool.options, ["as": "detailed"]))
+        olderTook = Date().timeIntervalSince(began)
+        done.signal()
+    }
+    Thread.sleep(forTimeInterval: 1.5)
+    var newer = TextResult()
+    let newerTook = seconds { newer = run(tool, ["text": bakeryReport], ["as": "short"]) }
+    attend(done)
+    print(String(format: "     the older run gave up after %.1f s; the newer one answered in %.1f s, %@ before", olderTook, newerTook, newer.text == short.text ? "word for word as" : "not in the same words as"))
+    check(older.text.isEmpty && older.status.isEmpty && !older.failed && olderTook < 2.5 && !newer.failed && newer.status.hasSuffix(" WORDS") && main.filter { newer.text.contains($0) }.count >= 3,
+          "asked again before it has answered, the older run gives up at once and only the newer one answers")
 }

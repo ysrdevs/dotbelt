@@ -4,6 +4,6 @@ import Foundation
 /// add it here.
 enum TextShelf {
     static let tools: [Tool] = [
-        ExtractText(), WordCounter(), FindReplace(), CaseConverter(), SortLines(), Markdown(),
+        ExtractText(), Translate(), Summarize(), WordCounter(), FindReplace(), CaseConverter(), SortLines(), Markdown(),
     ]
 }

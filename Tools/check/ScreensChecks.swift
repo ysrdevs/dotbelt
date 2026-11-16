@@ -130,6 +130,7 @@ func checkScreens() {
     checkHardware()
     checkDisks()
     checkDiskSpeed()
+    checkAsking()
 }
 
 import CoreMedia
@@ -1113,4 +1114,258 @@ func checkRecorder() {
     check(three.count == 3 && abs(three[0] - 0.9) < 1e-9 && abs(three[1] - 0.36) < 1e-9 && abs(three[2] - 0.81) < 1e-9 && Recorder.bars(take, 6) == take
         && Recorder.bars([0.3, 0.6], 4) == [0.3, 0.3, 0.6, 0.6] && Recorder.bars([], 3) == [0, 0, 0] && Recorder.bars([0, 0], 3) == [0, 0, 0] && Recorder.bars(take, 0).isEmpty,
           "a take's loudness is spread over as many bars as there is room for: each the usual loudness of its stretch, the tallest as tall as the loudest moment")
+// MARK: Ask a Document
+
+import CoreText
+import PDFKit
+
+/// A made-up annual report. Each page is its paragraphs, the first a heading, and every fact sits on
+/// one page only.
+private let reportPages: [[String]] = [
+    ["Harbour Lane Bakery", "Annual Report 2031", "Prepared for the owners by the manager's office. Port Ellery, 14 February 2032."],
+    ["The new shop",
+     "Harbour Lane Bakery opened its third shop on 3 March 2031, on Quay Street in Port Ellery. Fitting it out cost 184,000 pounds, which was 9,000 pounds under the budget the owners had agreed.",
+     "Marta Okonjo is the manager of the Quay Street shop. She had managed the Market Square shop since 2024, and Tomas Reyes was promoted to manage Market Square in her place.",
+     "In its first ten months the Quay Street shop served about 310 customers a day, a little more than had been hoped for."],
+    ["Sales",
+     "Sales for the year came to 1,420,000 pounds, up 18 percent on 2030. Bread made up 46 percent of sales, cakes 31 percent and coffee the remaining 23 percent.",
+     "The best single day was 21 December, when the three shops together took 14,300 pounds. The quietest week was the second week of February, when snow closed the Hill Road shop for two days.",
+     "Sourdough loaves were again the best seller, at about 2,900 loaves a week across the three shops."],
+    ["People",
+     "The bakery now employs 37 people, of whom 12 are bakers. Staff turnover fell from 22 percent to 15 percent over the year.",
+     "In April the owners raised the starting wage to 13.50 pounds an hour. Two apprentices, trained together with Port Ellery College, finished their first year and both have been offered permanent jobs.",
+     "Rosa Lindqvist, the head baker, completed twenty years with the bakery in August."],
+    ["Costs",
+     "Flour prices rose by 11 percent over the year. In September the bakery switched its main flour supplier from Northgate Mills to Calder and Sons, which saves about 6,500 pounds a year.",
+     "Electricity cost 58,000 pounds, a rise of 4,000 pounds, mostly because of the new ovens on Quay Street. Rent for the three shops together was 96,000 pounds, the same as the year before."],
+    ["Equipment",
+     "Two deck ovens were bought from Hallam Engineering for 42,000 pounds and installed at Quay Street before it opened.",
+     "In June the old delivery van was replaced with an electric one. The old van was sold for 3,800 pounds. The electric van covers about 70 miles a day and is charged overnight at the Hill Road shop."],
+    ["Customers",
+     "The loyalty card, introduced in 2029, now has 6,200 members. In October the bakery asked 480 customers what they thought of it, and 91 percent said they would recommend it to a friend.",
+     "The most common complaint was the lunchtime queue at the Market Square shop. A second till will be added there in the spring."],
+    ["Food safety and waste",
+     "All three shops were inspected by the council in May and again in October, and each kept the top hygiene rating of 5.",
+     "Unsold bread is given to the Ellery Food Bank at the end of each day. In 2031 that came to 4.1 tonnes. Waste sent to landfill fell by 12 percent."],
+    ["Looking ahead",
+     "The owners, Priya Nair and Daniel Whitcombe, plan to open a fourth shop in 2033, but only if the Quay Street shop makes a profit in its second year. They have set aside 60,000 pounds towards it.",
+     "No dividend was paid in 2031. The owners chose to keep the money in the business."],
+    ["Notes",
+     "The accounts for the year were audited by Fenwick and Lowe. The next annual report is due in February 2033.",
+     "Questions about this report can be sent to the manager's office at 14 Harbour Lane, Port Ellery."],
+]
+
+/// A page of monthly notes for the report's appendix: plenty of numbers that answer nothing asked.
+private func reportMonth(_ index: Int) -> [String] {
+    let month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][index % 12]
+    let weather = ["cold and wet", "snowy", "mild", "bright", "warm", "hot", "hot and dry", "stormy", "mild and windy", "wet", "foggy", "frosty"][index % 12]
+    return ["Appendix: \(month)\(index >= 12 ? " \(2019 + index / 12)" : "")",
+            "In \(month) the three shops baked \(11_200 + index * 137) loaves and \(3_050 + index * 61) cakes, and poured \(5_400 + index * 93) cups of coffee. The ovens were serviced on the \(index % 20 + 4)th of the month.",
+            "The weather in \(month) was \(weather), and the \(["Market Square", "Hill Road", "Quay Street"][index % 3]) shop was the busiest of the three. \(["A school visit", "A baking class", "A charity bake sale", "A tasting evening"][index % 4]) was held on the \(index % 17 + 11)th."]
+}
+
+/// A PDF set as print: each page holds its paragraphs, the first as a heading.
+private func printedPDF(_ name: String, pages: [[String]]) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+    for paragraphs in pages {
+        context.beginPDFPage(nil)
+        let text = NSMutableAttributedString()
+        for (index, paragraph) in paragraphs.enumerated() {
+            let heading = index == 0
+            text.append(NSAttributedString(string: paragraph + "\n" + (heading ? "" : "\n"), attributes: [
+                .font: CTFontCreateWithName((heading ? "Helvetica-Bold" : "Helvetica") as CFString, heading ? 20 : 12, nil),
+            ]))
+        }
+        let frame = CTFramesetterCreateFrame(
+            CTFramesetterCreateWithAttributedString(text), CFRange(location: 0, length: 0), CGPath(rect: box.insetBy(dx: 72, dy: 72), transform: nil), nil
+        )
+        CTFrameDraw(frame, context)
+        context.endPDFPage()
+    }
+    context.closePDF()
+    return url
+}
+
+private func checkAsking() {
+    section("Ask a Document")
+    func refusal(_ url: URL) -> String {
+        do { _ = try Asking.open(url); return "" } catch { return error.localizedDescription }
+    }
+
+    // Taking a document apart.
+    let pages = reportPages + (0..<12).map(reportMonth)
+    let file = printedPDF("report.pdf", pages: pages)
+    let before = try? Data(contentsOf: file)
+    guard let report = try? Asking.open(file) else {
+        check(false, "the made-up report opens")
+        return
+    }
+    print("     the report: \(report.size), \(report.passages.count) passages of \(report.passages.map(\.text.count).min() ?? 0) to \(report.passages.map(\.text.count).max() ?? 0) letters")
+    print("     page 3 reads: \(report.passages.filter { $0.place == 3 }.map(\.text.debugDescription).joined(separator: " + "))")
+    check(report.name == "report.pdf" && report.paged && report.length == 22 && report.size == "22 pages" && report.passages.count >= 22 && Set(report.passages.map(\.place)) == Set(1...22),
+          "the report is taken apart into passages, some from every one of its 22 pages")
+    let squeezed = { (text: String) in text.filter { !$0.isWhitespace } }
+    check(report.passages.allSatisfy { passage in squeezed(pages[passage.place - 1].joined()).contains(squeezed(passage.text)) }
+        && pages.indices.allSatisfy { page in squeezed(report.passages.filter { $0.place == page + 1 }.map(\.text).joined()) == squeezed(pages[page].joined()) },
+          "every passage remembers the page it is on, and the passages of a page are all of its words, in order")
+    check(report.passages.allSatisfy { $0.text.count <= Asking.widest } && report.passages.first { $0.place == 3 }?.text.hasPrefix("Sales\nSales for the year came to 1,420,000 pounds") == true
+        && report.label(report.passages[0]) == "Page 1", "a passage is a few sentences long, and a heading stays with what follows it")
+    let column = "The committee met on Tuesday to discuss the bud-\nget for the coming year, and after a long debate\nit agreed to raise spending.\nRoads\nThe coast road is to be mended before the win-\nter, at a cost of 40,000 pounds.\n\nA last line."
+    check(Asking.paragraphs(ofPage: column) == ["The committee met on Tuesday to discuss the budget for the coming year, and after a long debate it agreed to raise spending.", "Roads", "The coast road is to be mended before the winter, at a cost of 40,000 pounds.", "A last line."],
+          "the lines of a printed page are put back into paragraphs, and a word broken over two lines is mended")
+    let long = (1...60).map { "Sentence number \($0) of a very long paragraph says a little more than the one before it." }.joined(separator: " ")
+    let cut = Asking.gather([("Heading", 4), (long, 4), ("A short one.", 9)])
+    check(cut.count > 5 && cut.allSatisfy { $0.text.count <= Asking.widest } && cut[0].text.hasPrefix("Heading\nSentence number 1 ") && cut.dropLast().allSatisfy { $0.place == 4 && $0.text.hasSuffix("before it.") }
+        && cut.map(\.text).joined(separator: " ").replacingOccurrences(of: "\n", with: " ") == "Heading " + long + " A short one.", "a paragraph too long for one passage is cut where its sentences end, with nothing lost")
+
+    // A text file has lines where a PDF has pages.
+    let written = pages.map { $0.joined(separator: "\n\n") }.joined(separator: "\n\n\n")
+    let notes = Fixture.text("report.txt", written + "\n")
+    let lines = written.components(separatedBy: "\n")
+    if let plain = try? Asking.open(notes) {
+        let wage = plain.passages.first { $0.text.contains("13.50 pounds an hour") }
+        print("     as a text file: \(plain.size), \(plain.passages.count) passages; the starting wage is in the one at \(wage.map(plain.label) ?? "none")")
+        check(!plain.paged && plain.length == lines.count && plain.size == "\(lines.count) lines" && plain.passages.allSatisfy { passage in passage.text.hasPrefix(lines[passage.place - 1]) }
+            && wage.map { plain.label($0) } == "Line \(wage?.place ?? 0)", "a text file is taken apart the same way, and each passage remembers the line it starts on")
+    } else {
+        check(false, "a text file opens")
+    }
+    let rich = Fixture.folder.appendingPathComponent("report.rtf")
+    try? NSAttributedString(string: written).rtf(from: NSRange(location: 0, length: (written as NSString).length), documentAttributes: [:])?.write(to: rich)
+    let latin = Fixture.folder.appendingPathComponent("latin.txt")
+    try? "Le café coûte 3 euros à la boulangerie.\n".data(using: .isoLatin1)?.write(to: latin)
+    check((try? Asking.open(rich))?.passages.contains { $0.text.contains("13.50 pounds an hour") } == true && (try? Asking.open(latin))?.passages.first?.text == "Le café coûte 3 euros à la boulangerie.",
+          "rich text is read as its words, and an old text file that is not UTF-8 is still read")
+
+    // What cannot be asked about is refused plainly.
+    let locked = Fixture.pdf("locked.pdf", pages: 2, password: "secret"), scan = Fixture.pdf("scan.pdf", pages: 2, picture: true, words: { _ in "" })
+    let photo = Fixture.photo("not-a-document.jpg", width: 200, height: 150), hollow = Fixture.text("hollow.txt", " \n\n")
+    print("     refusals: \(refusal(locked)) | \(refusal(scan)) | \(refusal(photo)) | \(refusal(hollow))")
+    check(refusal(locked) == "locked.pdf needs a password. Unlock it first.", "a locked PDF is refused plainly")
+    check(refusal(scan) == "scan.pdf has no words in it that can be read. If it is a scan, Make Searchable can read it first.", "a scan with no words in it is refused plainly")
+    check(refusal(photo) == "not-a-document.jpg is not a PDF or a text file." && refusal(hollow) == "hollow.txt has no words in it." && refusal(Fixture.folder) == "fixtures is not a file that can be opened."
+        && refusal(Fixture.folder.appendingPathComponent("gone.pdf")) == "gone.pdf is not a file that can be opened.", "and so are a picture, an empty file, a folder and a file that is not there")
+
+    // Finding the passages nearest a question. Each of these is answered on one page only.
+    let asked: [(String, Int)] = [
+        ("How much did it cost to fit out the Quay Street shop?", 2), ("Who manages the Quay Street shop?", 2), ("What was the best day of the year for sales?", 3),
+        ("How many bakers work there?", 4), ("Which supplier does the bakery buy flour from now?", 5), ("Will there be a fourth shop?", 9),
+        ("What is the starting wage?", 4), ("How much were sales and what share was coffee?", 3), ("What did the electricity bill come to?", 5),
+        ("How many staff does the company have?", 4), ("Who owns the business?", 9), ("What were the takings just before Christmas?", 3), ("Did shareholders get a payout?", 9),
+        ("How much money has been saved for the next branch?", 9), ("What does the workforce get paid per hour?", 4), ("How big was revenue?", 3), ("Who audited the accounts?", 10),
+        ("What hygiene rating did the shops get?", 8), ("How many people hold a loyalty card?", 7), ("What happened to the old van?", 6), ("Where were the ovens bought?", 6),
+        ("How much bread went to charity?", 8), ("What do customers complain about?", 7), ("How long has the head baker been with the firm?", 4), ("How much is the rent?", 5),
+        ("When did the third shop open?", 2),
+    ]
+    let began = Date()
+    let ranks = asked.map { question, page -> Int in
+        let near = Asking.nearness(of: question, in: report)
+        let order = near.indices.sorted { near[$0] != near[$1] ? near[$0] > near[$1] : $0 < $1 }
+        return (order.firstIndex { report.passages[$0].place == page } ?? 99) + 1
+    }
+    print(String(format: "     the right page among %d passages, for %d questions: first for %d, in the nearest four for %d, in the nearest eight for %d (%.2f s for all)",
+                 report.passages.count, asked.count, ranks.filter { $0 == 1 }.count, ranks.filter { $0 <= 4 }.count, ranks.filter { $0 <= 8 }.count, Date().timeIntervalSince(began)))
+    check(ranks.allSatisfy { $0 <= 5 } && ranks.filter { $0 == 1 }.count >= asked.count * 3 / 4, "the passage with the answer is among the few handed to the model for every question, and the very nearest for most")
+    let near = Asking.nearest("What is the starting wage?", in: report, count: 3), none = Asking.nearness(of: "?!", in: report)
+    check(near.count == 3 && near[0].place == 4 && near[0].text.contains("13.50") && none.allSatisfy { $0 == 0 } && Asking.nearness(of: "What is the starting wage?", in: report).allSatisfy { (0...1).contains($0) },
+          "the nearest come first, and nearness runs from 0 to 1")
+
+    // What the model is given, and what is made of what it writes. No model is needed for these.
+    let pair = [report.passages.first { $0.place == 2 }!, report.passages.last { $0.place == 2 }!, report.passages.first { $0.place == 4 }!]
+    let given = Asking.prompt("What is the starting wage?", read: pair, paged: true)
+    check(given.hasPrefix("[page 2]\nThe new shop\n") && given.components(separatedBy: "[page 2]").count == 2 && given.contains("\n\n[page 4]\nPeople\n") && given.hasSuffix("\nQuestion: What is the starting wage?")
+        && Asking.rules(paged: true).contains("using only what the passages say") && Asking.rules(paged: true).contains("\"Pages: none\"") && Asking.rules(paged: false).contains("\"Lines: none\""),
+          "the passages go to the model under their page numbers, with the rule to answer from them alone and to say when they do not")
+    let good = Asking.understand("The starting wage is 13.50 pounds an hour.\nPages: 4", read: pair), silent = Asking.understand("The document does not say who that is.\nPages: none", read: pair)
+    let outside = Asking.understand("The capital of France is Paris.\nPages: none", read: pair), unnamed = Asking.understand("The new shop is on Quay Street in Port Ellery.", read: pair)
+    let wrong = Asking.understand("The bakery employs 37 people, of whom 12 are bakers.\n\nPages: 99", read: pair), both = Asking.understand("It opened on 3 March 2031.\npages: [2], [4]", read: pair)
+    check(good.found && good.text == "The starting wage is 13.50 pounds an hour." && good.sources == [pair[2]] && good.read == pair && both.sources == pair && both.text == "It opened on 3 March 2031.",
+          "an answer is its sentences and the passages on the pages it names")
+    check(!silent.found && silent.text == "The document does not say who that is." && silent.sources.isEmpty && !outside.found && outside.text == Asking.silent && outside.sources.isEmpty,
+          "an answer that names no page was not taken from the document, and counts as none")
+    check(unnamed.found && unnamed.sources == [pair[0]] && wrong.found && wrong.sources == [pair[2]], "where it names no page it was given, the passage that shares most words with the answer is shown")
+    check(Asking.shown("It cost 184,000 pounds.\nPag") == "It cost 184,000 pounds." && Asking.shown("It cost 184,000 pounds.\nPages: 2") == "It cost 184,000 pounds." && Asking.shown("It cost") == "It cost"
+        && Asking.shown("On page 2: it cost 184,000 pounds.") == "On page 2: it cost 184,000 pounds.", "while the answer is being written, the line that names the pages is kept out of sight")
+    var blank = ""
+    do { _ = try Asking.answer("  ", about: report) } catch { blank = error.localizedDescription }
+    check(blank == "Type a question first.", "no question is refused plainly")
+
+    // The model itself.
+    if let missing = Asking.missing {
+        var refused = ""
+        do { _ = try Asking.answer("What is the starting wage?", about: report) } catch { refused = error.localizedDescription }
+        check(refused == missing, "with no language model on this Mac it says why in a sentence")
+        print("     NOT CHECKED: no question is answered here: \(missing)")
+        return
+    }
+    // Each question is asked three times: the model's words can differ, the facts must not.
+    let known: [(question: String, fact: String, page: Int)] = [
+        ("How much did it cost to fit out the Quay Street shop?", "184,000", 2), ("What is the starting wage?", "13.50", 4), ("Who audited the accounts?", "Fenwick and Lowe", 10),
+        ("How much bread was given to the food bank?", "4.1", 8), ("Which supplier does the bakery buy its flour from now?", "Calder", 5), ("How many members does the loyalty card have?", "6,200", 7),
+    ]
+    var times: [Double] = []
+    for (question, fact, page) in known {
+        var answers: [Asking.Answer] = []
+        for _ in 0..<3 {
+            let start = Date()
+            if let answer = try? Asking.answer(question, about: report) { answers.append(answer) }
+            times.append(Date().timeIntervalSince(start))
+        }
+        print("     \(question) → \(answers.first?.text ?? "nothing") [\(answers.first?.sources.map { report.label($0) }.joined(separator: ", ") ?? "")]")
+        check(answers.count == 3 && answers.allSatisfy { $0.found && $0.text.contains(fact) && !$0.sources.isEmpty && $0.sources.allSatisfy { $0.place == page } && [5, 8].contains($0.read.count) && !$0.text.lowercased().contains("pages:") },
+              "three times running the answer has the fact (\(fact)) and names the page it is on (page \(page))")
+    }
+    for question in ["Who is the head of marketing?", "What is the bakery's telephone number?", "What is the capital of France?"] {
+        var answers: [Asking.Answer] = []
+        for _ in 0..<3 {
+            let start = Date()
+            if let answer = try? Asking.answer(question, about: report) { answers.append(answer) }
+            times.append(Date().timeIntervalSince(start))
+        }
+        print("     \(question) → \(answers.first?.text ?? "nothing")")
+        check(answers.count == 3 && answers.allSatisfy { !$0.found && $0.sources.isEmpty && $0.text.hasPrefix("The document does not say") && !$0.text.contains("Paris") },
+              "three times running a question the report cannot answer is said to be unanswered, with no page named")
+    }
+    print(String(format: "     %d answers took %.1f s each on average, %.1f s at most", times.count, times.reduce(0, +) / Double(times.count), times.max() ?? 0))
+
+    // The answer comes a little at a time, and can be given up.
+    var parts: [String] = []
+    let lock = NSLock()
+    let whole = try? Asking.answer("Will there be a fourth shop?", about: report, partly: { part in
+        lock.lock()
+        parts.append(part)
+        lock.unlock()
+    })
+    check(whole?.found == true && whole?.text.contains("2033") == true && parts.count > 3 && parts.last == whole?.text && zip(parts, parts.dropFirst()).allSatisfy { $1.count >= $0.count || $1 == whole?.text }
+        && whole?.sources.allSatisfy { $0.place == 9 } == true, "the answer is handed over as it is written, a little more each time (\(parts.count) times)")
+    var halted = false, calls = 0
+    let start = Date()
+    do { _ = try Asking.answer("How many people work at the bakery?", about: report, stopped: { calls += 1; return calls > 3 }) } catch { halted = error is Stopped }
+    let gaveUp = Date().timeIntervalSince(start)
+    check(halted && gaveUp < 1, "stopped, it gives up at once (\(String(format: "%.2f", gaveUp)) s)")
+
+    // A text file answers with the line.
+    if let plain = try? Asking.open(notes), let answer = try? Asking.answer("What is the starting wage?", about: plain) {
+        print("     from the text file: \(answer.text) [\(answer.sources.map { plain.label($0) }.joined(separator: ", "))]")
+        check(answer.found && answer.text.contains("13.50") && answer.sources.count == 1 && answer.sources[0].text.contains("13.50 pounds an hour"), "asked of the text file, the answer names the line its passage starts on")
+    } else {
+        check(false, "the text file answers")
+    }
+
+    // A long document: three hundred pages of monthly notes round the report.
+    let thick = printedPDF("thick.pdf", pages: (0..<150).map(reportMonth) + reportPages + (150..<290).map(reportMonth))
+    var opened: Asking.Document?
+    let openTook = { () -> Double in let start = Date(); opened = try? Asking.open(thick); return Date().timeIntervalSince(start) }()
+    if let book = opened {
+        let start = Date()
+        let answer = try? Asking.answer("Who audited the accounts?", about: book)
+        print(String(format: "     %d pages, %d passages: opened in %.1f s, and asked in %.1f s: %@ [%@]", book.length, book.passages.count, openTook, Date().timeIntervalSince(start), answer?.text ?? "nothing", answer?.sources.map { book.label($0) }.joined(separator: ", ") ?? ""))
+        check(book.length == 300 && answer?.found == true && answer?.text.contains("Fenwick and Lowe") == true && answer?.sources.allSatisfy { $0.place == 160 } == true && answer?.sources.isEmpty == false,
+              "in a document of 300 pages the answer is still found, on the right page")
+    } else {
+        check(false, "a long document opens")
+    }
+    check((try? Data(contentsOf: file)) == before && before != nil, "the document it was given is unchanged")
 }
