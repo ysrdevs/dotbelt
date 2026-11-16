@@ -1275,7 +1275,17 @@ private func bare(_ text: String) -> String {
 
 /// The made-up files the checks below share.
 private struct Shots {
-    let reel = Reel.make("reel.mp4")
+    /// The reel is meant to have a key frame each second. When the Mac's video chip is busy with other
+    /// work the system encodes without it, and puts key frames where it pleases; a moment later it
+    /// does as asked. So the reel is made again, a few times at most, until it is as meant.
+    let reel: URL = {
+        var made = Reel.make("reel.mp4")
+        for _ in 0..<5 where stored(made).filter(\.key).map(\.time) != [0, 1, 2] {
+            sleep(2)
+            made = Reel.make("reel.mp4")
+        }
+        return made
+    }()
     let wide = Clip.make("wide.mp4")
     let upright = Clip.make("upright.mov", turn: Clip.upright(height: 360))
     let mute = Clip.make("mute.mp4", sound: .none)

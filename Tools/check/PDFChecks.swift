@@ -2386,6 +2386,8 @@ private func checkWebPages() {
     check(lanes.made.count == 6 && lanes.made.allSatisfy { $0?.pages == saved?.pages && words($0?.file) == text } && Set(lanes.made.compactMap { $0?.file.lastPathComponent }).count == 6, "six pages loaded at once away from the main thread, as the app does it, each come out whole under a name of its own")
     check(everything(folder).allSatisfy { $0.hasSuffix(".pdf") } && leftovers() == before, "nothing is in the folder but PDFs, and no temporary file is left over")
     site.stop()
+}
+
 // MARK: - Crop PDF and Redact PDF
 
 private let cropAndRedact: Set<String> = ["crop-pdf", "redact-pdf"]
