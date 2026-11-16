@@ -41,7 +41,7 @@ struct ProtectPDF: EachFileTool {
             throw Problem("A PDF password cannot hold \(ProtectPDF.odd(in: password) { Array($0.utf8) }), which PDF readers do not all read alike. Use plain letters, digits and signs.")
         }
         guard !document.isEncrypted else {
-            throw Problem("\(input.lastPathComponent) has limits set by its owner, so a password cannot be added to it.")
+            throw Problem("\(input.lastPathComponent) has limits set by its owner. Use Remove Password on it first, then add yours.")
         }
 
         // Whoever opens a PDF with its owner's password is free of its limits. With no limits the

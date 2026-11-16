@@ -107,8 +107,8 @@ A tool is one file. It says what it is called, what it takes and what settings i
 
 - Write MP3 or WebP files. macOS can read them but not write them.
 - Download videos from websites.
-- Open RAR archives, or single `.gz` files that are not a tar.
-- Make strong PDF locks. macOS only makes the older kind, which keeps most people out, not a determined one.
+- Open a packed RAR for certain: only ones made by hand could be tried, as nothing on a Mac makes them.
+- Lock a PDF with an accent or an emoji in its password while printing or copying is switched off. The Mac's own PDF reader would not open it.
 
 ## Licence
 

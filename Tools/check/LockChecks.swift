@@ -747,7 +747,7 @@ private func checkSources() {
     let kept = try? Data(contentsOf: bound)
     let refused = go(ProtectPDF(), [bound], ["password": "another"])
     check(opened(bound)?.isEncrypted == true && opened(bound)?.isLocked == false && saved(bound).contains("locked"), "(PDFKit saves a PDF with limits from its owner with those limits still on: \(saved(bound)))")
-    check(refused.made.first?.failed == true && refused.made.first?.note == "lock-limited.pdf has limits set by its owner, so a password cannot be added to it." && everything(in: refused.folder).isEmpty && (try? Data(contentsOf: bound)) == kept, "so a PDF with limits from its owner is refused, not stripped of them: \(refused.made.first?.note ?? "")")
+    check(refused.made.first?.failed == true && refused.made.first?.note == "lock-limited.pdf has limits set by its owner. Use Remove Password on it first, then add yours." && everything(in: refused.folder).isEmpty && (try? Data(contentsOf: bound)) == kept, "so a PDF with limits from its owner is refused, not stripped of them: \(refused.made.first?.note ?? "")")
 
     let broken = go(ProtectPDF(), [Fixture.text("lock-not.pdf", "hello")], ["password": "open"])
     check(broken.made.first?.failed == true && broken.made.first?.note.contains("is not a PDF") == true && everything(in: broken.folder).isEmpty, "a file that is no PDF is refused: \(broken.made.first?.note ?? "")")
