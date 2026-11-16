@@ -29,7 +29,16 @@ enum Rework {
               CGImageSourceGetCount(source) > 0
         else { throw Problem("This is not a picture that can be opened.") }
         let image = try Picture.load(url)
+        var density: [CFString: Any] = [:]
+        if let stored = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            for key in [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight] { density[key] = stored[key] }
+        }
+        return Opened(image: image, kind: UTType(kind) ?? .jpeg, details: details(of: source), density: density)
+    }
 
+    /// The details stored with the first picture in a file, changed to say that the picture is the
+    /// right way up as it stands, which it is once it has been opened.
+    static func details(of source: CGImageSource) -> CGImageMetadata? {
         var details: CGImageMetadata?
         if let stored = CGImageSourceCopyMetadataAtIndex(source, 0, nil), let copy = CGImageMetadataCreateMutableCopy(stored) {
             // The turn is in the pixels now, and the size written down may be about to go out of date.
@@ -39,11 +48,7 @@ enum Rework {
             for path in ["exif:PixelXDimension", "exif:PixelYDimension"] { CGImageMetadataRemoveTagWithPath(copy, nil, path as CFString) }
             details = copy
         }
-        var density: [CFString: Any] = [:]
-        if let stored = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            for key in [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight] { density[key] = stored[key] }
-        }
-        return Opened(image: image, kind: UTType(kind) ?? .jpeg, details: details, density: density)
+        return details
     }
 
     /// Whether any of a picture can be seen through.
@@ -76,7 +81,9 @@ enum Rework {
     /// Saves a reworked picture with the details of the file it came from. `quality` is from 0 to 1
     /// and only matters for kinds that lose detail. JPEG cannot be seen through, so a see-through
     /// picture saved as one is laid on white first.
-    static func save(_ image: CGImage, from opened: Opened, to url: URL, as type: UTType, quality: Double = 0.9) throws {
+    static func save(
+        _ image: CGImage, from opened: Opened, to url: URL, as type: UTType, quality: Double = 0.9, lossless: Bool = false
+    ) throws {
         var image = image
         if type == .jpeg, hasAlpha(image) {
             let flat = try canvas(width: image.width, height: image.height, like: image, alpha: false)
@@ -87,9 +94,8 @@ enum Rework {
             guard let laid = flat.makeImage() else { throw Problem("The picture could not be saved.") }
             image = laid
         }
-        // macOS does not write WebP; the library that comes with the app does. A WebP made here holds
-        // the picture alone, in everyday colours, without the camera's details.
-        if type == .webP { return try WebP.save(image, to: url, quality: quality) }
+        // macOS does not write WebP; the library that comes with the app does.
+        if type == .webP { return try WebP.save(image, to: url, quality: quality, lossless: lossless, details: opened.details) }
         guard let target = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
         }

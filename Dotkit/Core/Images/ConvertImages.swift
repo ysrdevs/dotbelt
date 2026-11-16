@@ -31,7 +31,12 @@ struct ConvertImages: EachFileTool {
             Option(key: "format", label: "Save as", kind: .pick(ConvertImages.kinds.map { ($0.value, $0.label) }), start: "jpeg"),
             Option(
                 key: "quality", label: "Quality", kind: .slider(10...100, step: 5, unit: "%"), start: "85",
-                hint: "Lower makes a smaller file with less detail.", when: { lossy.contains($0["format"]) }
+                hint: "Lower makes a smaller file with less detail.",
+                when: { lossy.contains($0["format"]) && !($0["format"] == "webp" && $0.flag("lossless")) }
+            ),
+            Option(
+                key: "lossless", label: "Lossless", kind: .toggle, start: "no",
+                hint: "Keeps every pixel exactly. The file is larger.", when: { $0["format"] == "webp" }
             ),
         ]
     }
@@ -47,7 +52,10 @@ struct ConvertImages: EachFileTool {
         let opened = try Rework.open(input)
         let place = job.place(like: input, ImageKinds.ending(kind.type, like: input))
         let asked = job.settings.number("quality")
-        try Rework.save(opened.image, from: opened, to: place, as: kind.type, quality: asked > 0 ? min(asked, 100) / 100 : 0.85)
+        try Rework.save(
+            opened.image, from: opened, to: place, as: kind.type, quality: asked > 0 ? min(asked, 100) / 100 : 0.85,
+            lossless: kind.type == .webP && job.settings.flag("lossless")
+        )
         return Output(source: input, file: place)
     }
 }

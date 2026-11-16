@@ -50,8 +50,21 @@ struct RemoveMetadata: EachFileTool {
         }
         try? FileManager.default.removeItem(at: place)
         if type == .webP {
-            // A WebP made here holds the picture and nothing else, so saving it again is all it takes.
-            try WebP.save(try Picture.load(input), to: place, quality: 0.92)
+            // Saved again with nothing but the picture, or with everything but where it was taken.
+            var kept: CGImageMetadata?
+            if !all, let details = Rework.details(of: source).flatMap({ CGImageMetadataCreateMutableCopy($0) }) {
+                for tag in RemoveMetadata.tags(details) where RemoveMetadata.isPlace(tag) {
+                    CGImageMetadataRemoveTagWithPath(details, nil, tag as CFString)
+                }
+                kept = details
+            }
+            do {
+                try WebP.save(try Picture.load(input), to: place, quality: 0.92, details: kept)
+                guard RemoveMetadata.isClean(place, all: all) else { throw Problem("The details could not be taken out of this picture.") }
+            } catch {
+                try? FileManager.default.removeItem(at: place)
+                throw error
+            }
             return Output(source: input, file: place)
         }
         do {

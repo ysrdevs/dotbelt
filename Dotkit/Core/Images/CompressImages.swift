@@ -54,7 +54,9 @@ struct CompressImages: EachFileTool {
         let side = job.settings.whole("side")
         if type == .webP {
             // macOS does not write WebP; the library that comes with the app does.
-            try WebP.save(try Picture.load(input, longest: side > 0 ? side : nil), to: place, quality: quality)
+            try WebP.save(
+                try Picture.load(input, longest: side > 0 ? side : nil), to: place, quality: quality, details: Rework.details(of: source)
+            )
         } else {
             guard let target = CGImageDestinationCreateWithURL(place as CFURL, type.identifier as CFString, 1, nil) else {
                 throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
