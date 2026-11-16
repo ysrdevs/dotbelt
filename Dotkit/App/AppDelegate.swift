@@ -67,6 +67,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Picks a tab of the home page from the menu: the item's tag is 0 for every shelf, then one for each.
+    @objc private func pickShelf(_ sender: NSMenuItem) {
+        state.show(nil)
+        state.query = ""
+        state.shelf = sender.tag == 0 ? nil : ToolGroup.allCases[sender.tag - 1]
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func nextShelf(_ sender: Any?) {
+        state.show(nil)
+        state.step(shelves: 1)
+    }
+
+    @objc private func lastShelf(_ sender: Any?) {
+        state.show(nil)
+        state.step(shelves: -1)
+    }
+
     private func buildMenu() {
         let bar = NSMenu()
 
@@ -96,11 +114,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
+        let view = NSMenu(title: "View")
+        for (index, name) in (["All"] + ToolGroup.allCases.map(\.name)).enumerated() {
+            let item = view.addItem(withTitle: name, action: #selector(pickShelf(_:)), keyEquivalent: "\(index + 1)")
+            item.tag = index
+            item.target = self
+        }
+        view.addItem(.separator())
+        let next = view.addItem(withTitle: "Next Shelf", action: #selector(nextShelf(_:)), keyEquivalent: "}")
+        next.target = self
+        let last = view.addItem(withTitle: "Previous Shelf", action: #selector(lastShelf(_:)), keyEquivalent: "{")
+        last.target = self
+
         let windows = NSMenu(title: "Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
 
-        for menu in [app, file, edit, windows] {
+        for menu in [app, file, edit, view, windows] {
             let item = NSMenuItem()
             item.submenu = menu
             bar.addItem(item)
@@ -144,6 +174,7 @@ struct Root: View {
 ///   DOTKIT_OPEN=<tool id>      open a tool
 ///   DOTKIT_SEARCH=<words>      type into the search box
 ///   DOTKIT_POINT=<tool id>     light a tile as if the pointer were on it
+///   DOTKIT_TAB=<shelf>         pick a tab of the home page: images, pdf, media, text, files, mac, developer
 ///   DOTKIT_FILES=<paths>       give the tool these files, one path to a line
 ///   DOTKIT_SET=key=value,...   change the tool's settings
 ///   DOTKIT_TEXT=<text>         type into the tool's first box (DOTKIT_TEXT2 for the second)
@@ -170,6 +201,7 @@ struct Trial {
         if let query = env["DOTKIT_SEARCH"] { state.query = query }
         if env["DOTKIT_OPEN"] == nil, !Trial.files.isEmpty { state.hold(Trial.files) }
         if let id = env["DOTKIT_POINT"] { state.pointed = id }
+        if let tab = env["DOTKIT_TAB"] { state.shelf = ToolGroup(rawValue: tab) }
         guard let id = env["DOTKIT_OPEN"], let tool = Catalog.tool(id) else { return }
         state.open = id
         let changes = (env["DOTKIT_SET"] ?? "").split(separator: ",").compactMap { pair -> (String, String)? in

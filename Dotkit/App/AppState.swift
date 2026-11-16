@@ -6,7 +6,41 @@ import UniformTypeIdentifiers
 final class AppState: ObservableObject {
     /// The id of the tool on screen. Nil is the home page.
     @Published var open: String?
-    @Published var query = ""
+    @Published var query = "" {
+        didSet { settle(wasLooking: !held.isEmpty || !AppState.blank(oldValue)) }
+    }
+
+    /// The shelf picked on the home page. Nil shows every shelf. It is remembered between launches,
+    /// except while tools are being looked for, when it only narrows what was found.
+    @Published var shelf: ToolGroup? = AppState.trial ? nil : ToolGroup(rawValue: UserDefaults.standard.string(forKey: "shelf") ?? "") {
+        didSet { if !looking, !AppState.trial { UserDefaults.standard.set(shelf?.rawValue ?? "", forKey: "shelf") } }
+    }
+    /// The shelf to go back to when the looking is over.
+    private var resting: ToolGroup?
+
+    /// True while tools are being looked for, by typing or by the files in hand.
+    var looking: Bool { !held.isEmpty || !AppState.blank(query) }
+
+    /// Looking starts with every shelf in view, and the shelf picked before comes back afterwards.
+    private func settle(wasLooking: Bool) {
+        if looking, !wasLooking {
+            resting = shelf
+            shelf = nil
+        } else if !looking, wasLooking {
+            shelf = resting
+        }
+    }
+
+    /// Moves along the tabs: every shelf, then each one in turn.
+    func step(shelves by: Int) {
+        let all: [ToolGroup?] = [nil] + ToolGroup.allCases
+        let index = all.firstIndex(of: shelf) ?? 0
+        shelf = all[(index + by + all.count) % all.count]
+    }
+
+    private static func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// A trial run keeps nothing and starts from nothing kept.
+    private static let trial = ProcessInfo.processInfo.environment["DOTKIT_SHOT"] != nil
     /// The tool under the pointer on the home page.
     @Published var pointed: String?
 
@@ -28,7 +62,9 @@ final class AppState: ObservableObject {
     }
 
     /// Files dropped on the home page, or on the app's icon, before a tool was chosen.
-    @Published private(set) var held: [URL] = []
+    @Published private(set) var held: [URL] = [] {
+        didSet { settle(wasLooking: !oldValue.isEmpty || !AppState.blank(query)) }
+    }
 
     func hold(_ urls: [URL]) {
         held = urls
