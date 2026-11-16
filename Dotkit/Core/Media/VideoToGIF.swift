@@ -1,5 +1,4 @@
 import AVFoundation
-import ImageIO
 import UniformTypeIdentifiers
 
 /// Turns videos into animated GIFs that play round and round.
@@ -10,8 +9,6 @@ struct VideoToGIF: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Make GIF"
-    /// Every frame of a GIF is held in memory until it is written.
-    let lanes = 2
     let doing = "Making GIF"
     let options = [
         Option(
@@ -22,6 +19,10 @@ struct VideoToGIF: EachFileTool {
             key: "width", label: "Width",
             kind: .pick([("320", "320 px"), ("480", "480 px"), ("640", "640 px"), ("0", "Original")]), start: "480"
         ),
+        Option(
+            key: "look", label: "Look", kind: .pick([("small", "Small"), ("balanced", "Balanced"), ("best", "Best")]), start: "balanced",
+            hint: "Small makes the smallest file. Best keeps the most detail and colour."
+        ),
     ]
 
     /// When frame `index` starts, in the hundredths of a second that GIFs count in. Most frame rates
@@ -31,11 +32,36 @@ struct VideoToGIF: EachFileTool {
         Int((Double(index) * 100 / Double(fps)).rounded())
     }
 
+    /// Each video keeps two cores busy, one working out its frames and one packing them, and they all
+    /// share the one video chip, which stops helping past about eight at a time. Memory is no longer
+    /// what holds it back: a video takes the same 35 MB however long it is.
+    func lanes(for job: Job) -> Int {
+        min(8, max(2, Job.spare / 2))
+    }
+
+    /// How a GIF is made for each choice of look.
+    static func look(_ name: String) -> GIFLook {
+        switch name {
+        case "small": return .small
+        case "best": return .best
+        default: return .balanced
+        }
+    }
+
     func make(_ input: URL, _ job: Job) throws -> Output {
         let movie = try Movie.open(input)
-        let fps = max(job.settings.whole("fps"), 1)
+        let place = job.place(like: input, "gif")
+        let frames = try VideoToGIF.write(
+            movie, to: place, fps: job.settings.whole("fps"), width: job.settings.whole("width"), look: VideoToGIF.look(job.settings["look"]), job
+        )
+        return Output(source: input, file: place, note: "\(frames) frames")
+    }
+
+    /// Writes `movie` as a GIF at `place` and says how many frames it took.
+    static func write(_ movie: Movie, to place: URL, fps: Int, width: Int, look: GIFLook, _ job: Job) throws -> Int {
+        let fps = max(fps, 1)
         let shown = movie.shown
-        var width = CGFloat(job.settings.whole("width"))
+        var width = CGFloat(width)
         if width < 1 || width > shown.width { width = shown.width }
         let size = CGSize(width: width, height: max(1, (shown.height * width / shown.width).rounded()))
         let count = max(1, Int((movie.range.duration.seconds * Double(fps)).rounded()))
@@ -60,13 +86,10 @@ struct VideoToGIF: EachFileTool {
         reader.timeRange = movie.range
         guard reader.startReading() else { throw Movie.problem(reader.error, or: "The video could not be read.") }
 
-        let place = job.place(like: input, "gif")
-        let file = try GIFFile(at: place)
+        let file = try GIFWriter(at: place, width: Int(size.width), height: Int(size.height), look: look)
         do {
-            // A frame is written once the next one says when it ends. A video with fewer frames a
-            // second than the GIF gives fewer, each shown for longer.
-            var waiting: (frame: CGImage, tick: Int)?
-            var written = 0
+            // A video with fewer frames a second than the GIF gives fewer, each shown for longer.
+            var last = -1
             while true {
                 try job.check()
                 let more: Bool = try autoreleasepool {
@@ -74,14 +97,11 @@ struct VideoToGIF: EachFileTool {
                     let time = CMSampleBufferGetPresentationTimeStamp(piece) - movie.range.start
                     let tick = Int((time.seconds * Double(fps)).rounded())
                     guard tick < count else { return false }
-                    guard tick > waiting?.tick ?? -1, let dots = CMSampleBufferGetImageBuffer(piece), let frame = VideoToGIF.image(of: dots) else {
+                    guard tick > last, let dots = CMSampleBufferGetImageBuffer(piece), let frame = VideoToGIF.image(of: dots) else {
                         return true
                     }
-                    if let waiting {
-                        try file.add(waiting.frame, hundredths: VideoToGIF.start(of: tick, fps: fps) - VideoToGIF.start(of: waiting.tick, fps: fps))
-                        written += 1
-                    }
-                    waiting = (frame, tick)
+                    try file.add(frame, at: last < 0 ? 0 : VideoToGIF.start(of: tick, fps: fps))
+                    last = tick
                     job.progress(Double(tick) / Double(count))
                     return true
                 }
@@ -90,10 +110,9 @@ struct VideoToGIF: EachFileTool {
             if reader.status == .failed {
                 throw Movie.problem(reader.error, or: "The video could not be read all the way through.")
             }
-            guard let waiting else { throw Problem("The video could not be read.") }
-            try file.add(waiting.frame, hundredths: VideoToGIF.start(of: count, fps: fps) - VideoToGIF.start(of: waiting.tick, fps: fps))
-            try file.finish()
-            return Output(source: input, file: place, note: "\(written + 1) frames")
+            guard last >= 0 else { throw Problem("The video could not be read.") }
+            try file.finish(at: VideoToGIF.start(of: count, fps: fps))
+            return file.frames
         } catch {
             reader.cancelReading()
             file.abandon()
@@ -120,127 +139,5 @@ struct VideoToGIF: EachFileTool {
             bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(dots), space: space,
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
         )?.makeImage()
-    }
-}
-
-/// Writes an animated GIF a frame at a time. ImageIO turns each frame into GIF picture data, and this
-/// strings the frames together with their timings. Handed all the frames at once, ImageIO keeps every
-/// one of them until the end, which for half a minute of video is about 2 GB; this way only one frame
-/// is ever held.
-private final class GIFFile {
-    private let place: URL
-    private let handle: FileHandle
-    private var begun = false
-
-    private static let unsaved = Problem("The GIF could not be saved.")
-
-    init(at place: URL) throws {
-        guard FileManager.default.createFile(atPath: place.path, contents: nil), let handle = try? FileHandle(forWritingTo: place) else {
-            throw GIFFile.unsaved
-        }
-        self.place = place
-        self.handle = handle
-    }
-
-    /// Adds a frame, to be shown for so many hundredths of a second.
-    func add(_ frame: CGImage, hundredths: Int) throws {
-        let single = NSMutableData()
-        guard let target = CGImageDestinationCreateWithData(single, UTType.gif.identifier as CFString, 1, nil) else { throw GIFFile.unsaved }
-        CGImageDestinationAddImage(target, frame, nil)
-        guard CGImageDestinationFinalize(target), let picture = GIFFile.picture(in: [UInt8](single as Data)) else { throw GIFFile.unsaved }
-
-        var bytes: [UInt8] = []
-        if !begun {
-            begun = true
-            // The opening: the size of the picture, then the instruction to loop for ever.
-            bytes += Array("GIF89a".utf8) + picture.box[4..<8] + [0x70, 0, 0]
-            bytes += [0x21, 0xFF, 0x0B] + Array("NETSCAPE2.0".utf8) + [0x03, 0x01, 0x00, 0x00, 0x00]
-        }
-        // How long the frame is shown, then the frame with its own colours.
-        let time = UInt16(min(max(hundredths, 0), 65535))
-        bytes += [0x21, 0xF9, 0x04, picture.clear == nil ? 0x04 : 0x09, UInt8(time & 0xFF), UInt8(time >> 8), picture.clear ?? 0, 0x00]
-        bytes += [0x2C] + picture.box + [0x80 | picture.flags] + picture.colours + picture.dots
-        do {
-            try handle.write(contentsOf: Data(bytes))
-        } catch {
-            throw Movie.problem(error, or: "The GIF could not be saved.")
-        }
-    }
-
-    func finish() throws {
-        guard begun else { throw GIFFile.unsaved }
-        do {
-            try handle.write(contentsOf: Data([0x3B]))
-            try handle.close()
-        } catch {
-            throw Movie.problem(error, or: "The GIF could not be saved.")
-        }
-    }
-
-    /// Gives up, leaving no file.
-    func abandon() {
-        try? handle.close()
-        try? FileManager.default.removeItem(at: place)
-    }
-
-    /// The parts of a one-frame GIF that matter here.
-    private struct Picture {
-        /// Where the frame sits and how large it is: left, top, width and height, two bytes each.
-        var box: [UInt8]
-        /// Whether its rows are interlaced, and how many colours it has.
-        var flags: UInt8
-        var colours: [UInt8]
-        /// The dots themselves, packed.
-        var dots: [UInt8]
-        /// The colour that stands for see-through, if there is one.
-        var clear: UInt8?
-    }
-
-    /// Finds the frame inside a one-frame GIF by walking its blocks.
-    private static func picture(in gif: [UInt8]) -> Picture? {
-        guard gif.count > 13, gif[0] == 0x47, gif[1] == 0x49, gif[2] == 0x46 else { return nil }
-        var at = 13
-        var colours: ArraySlice<UInt8> = [], size: UInt8 = 0, clear: UInt8?
-        if gif[10] & 0x80 != 0 {
-            size = gif[10] & 7
-            let length = 3 << (Int(size) + 1)
-            guard at + length <= gif.count else { return nil }
-            colours = gif[at..<at + length]
-            at += length
-        }
-        // Skips a run of counted pieces, which ends with a zero.
-        func skip(from start: Int) -> Int? {
-            var next = start
-            while next < gif.count, gif[next] != 0 { next += Int(gif[next]) + 1 }
-            return next < gif.count ? next + 1 : nil
-        }
-        while at + 1 < gif.count {
-            switch gif[at] {
-            case 0x21:
-                // An extension. The one that matters says which colour is see-through.
-                if gif[at + 1] == 0xF9, at + 6 < gif.count, gif[at + 2] == 4, gif[at + 3] & 1 != 0 { clear = gif[at + 6] }
-                guard let next = skip(from: at + 2) else { return nil }
-                at = next
-            case 0x2C:
-                guard at + 10 < gif.count else { return nil }
-                let flags = gif[at + 9]
-                var next = at + 10
-                if flags & 0x80 != 0 {
-                    size = flags & 7
-                    let length = 3 << (Int(size) + 1)
-                    guard next + length < gif.count else { return nil }
-                    colours = gif[next..<next + length]
-                    next += length
-                }
-                guard !colours.isEmpty, let end = skip(from: next + 1) else { return nil }
-                return Picture(
-                    box: Array(gif[at + 1..<at + 9]), flags: (flags & 0x40) | size, colours: Array(colours),
-                    dots: Array(gif[next..<end]), clear: clear
-                )
-            default:
-                return nil
-            }
-        }
-        return nil
     }
 }
