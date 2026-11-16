@@ -12,7 +12,7 @@
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
 - Nothing is downloaded or installed when you use it. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
-Needs macOS 14 or later.
+Needs macOS 14 or later, on a Mac with Apple silicon.
 
 ## The tools
 

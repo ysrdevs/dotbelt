@@ -13,7 +13,8 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?"say where to put the libraries: Vendor/build.sh <folder>"}
 work=${DERIVED_FILE_DIR:-"$out/.work"}/codecs
-archs=${ARCHS:-$(uname -m)}
+# Dotkit is for Apple silicon; Xcode says so through ARCHS, and by hand it is the default.
+archs=${ARCHS:-arm64}
 oldest=${MACOSX_DEPLOYMENT_TARGET:-14.0}
 mkdir -p "$out" "$work"
 
