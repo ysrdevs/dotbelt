@@ -1,6 +1,6 @@
 # Dotkit
 
-83 small tools for the Mac in one app. Free and open source.
+99 small tools for the Mac in one app. Free and open source.
 
 ![The first page](docs/home.png)
 
@@ -8,7 +8,7 @@
 
 ![Keyboard Test](docs/keyboard-test.png)
 
-- Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key.
+- Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key. One tool uses the internet, and only to load the page you ask for: Web Page to PDF.
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
 - Nothing is downloaded or installed when you use it. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
@@ -16,27 +16,31 @@ Needs macOS 14 or later, on a Mac with Apple silicon.
 
 ## The tools
 
-**Images (12):** Compress Images, Convert Images, Resize Images, Images to GIF, Crop Images, Remove Background, Rotate & Flip, Watermark, Blur Faces, Remove Metadata, Make Icons, Colour Picker
+**Images (14):** Compress Images, Convert Images, Resize Images, Images to GIF, Crop Images, Remove Background, Rotate & Flip, Watermark, Beautify Screenshot, Blur Faces, Redact Image, Remove Metadata, Make Icons, Colour Picker
 
-**PDF (15):** Merge PDFs, Compress PDF, Split PDF, Images to PDF, Documents to PDF, PDF to Images, Extract Pages, Rotate PDF, Make Searchable, Page Numbers, Watermark PDF, Add Password, Remove Password, Organise Pages, Sign PDF
+**PDF (18):** Merge PDFs, Compress PDF, Split PDF, Images to PDF, Documents to PDF, Web Page to PDF, PDF to Images, Extract Pages, Rotate PDF, Crop PDF, Make Searchable, Redact PDF, Page Numbers, Watermark PDF, Add Password, Remove Password, Organise Pages, Sign PDF
 
-**Video & Audio (16):** Compress Video, Convert Video, Trim Video, Video to GIF, Crop Video, Rotate Video, Merge Videos, Mute Video, Extract Audio, Transcribe, Change Speed, Grab Frames, GIF to Video, Convert Audio, Trim Audio, Record Screen
+**Video & Audio (20):** Compress Video, Convert Video, Trim Video, Video to GIF, Crop Video, Rotate Video, Merge Videos, Mute Video, Replace Audio, Extract Audio, Transcribe, Burn In Subtitles, Change Speed, Grab Frames, GIF to Video, Convert Audio, Trim Audio, Media Info, Record Screen, Record Audio
 
-**Text (7):** Extract Text, Word Counter, Find & Replace, Case Converter, Sort Lines, Markdown, Text to Speech
+**Text (10):** Extract Text, Translate, Summarize, Ask a Document, Word Counter, Find & Replace, Case Converter, Sort Lines, Markdown, Text to Speech
 
 **Files (8):** Zip, Unzip, Lock Folder, File Checksum, QR Code, Batch Rename, Find Duplicates, Large Files
 
-**Mac (8):** App Icons, Keep Awake, Speed Test, Keyboard Test, Display Test, Camera & Mic, Uninstall Apps, Login Items
+**Mac (10):** App Icons, Keep Awake, Speed Test, Disk Speed Test, Eject Disks, Keyboard Test, Display Test, Camera & Mic, Uninstall Apps, Login Items
 
-**Developer (17):** JSON Formatter, XML Formatter, Diff Checker, Base64, URL Encode, Regex Tester, JWT Decoder, Timestamp Converter, Hash Generator, Password Generator, UUID Generator, CSV to JSON, YAML to JSON, Plist to JSON, Number Bases, Cron Explainer, Clean Links
+**Developer (19):** JSON Formatter, XML Formatter, Diff Checker, Base64, URL Encode, Regex Tester, JWT Decoder, Timestamp Converter, Hash Generator, Password Generator, UUID Generator, CSV to JSON, YAML to JSON, Plist to JSON, Number Bases, Cron Explainer, Clean Links, Lorem Ipsum, Unicode Inspector
+
+Translate, Summarize and Ask a Document use the language models that come with macOS (Apple Intelligence, macOS 26 or later). They run on your Mac, and say so plainly where the Mac has no such model.
 
 ## Using it
 
-Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop them anywhere on the first page and pick from the tools that take them. Return opens the first match, Esc goes back, and ⌘1 to ⌘8 switch shelves. A tool keeps your files and settings while you use another, and works on several files at once.
+Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop them anywhere on the first page and pick from the tools that take them. Return opens the first match, Esc goes back, and ⌘1 to ⌘8 switch shelves. A tool keeps your files and settings while you use another, works on several files at once, and shows each result as soon as that file is done.
+
+Press ⌃⌥Space anywhere to bring Dotkit up, type a tool's name and press Return. Dotkit also sits in the menu bar, where its icon lists the tools you used last and takes files dropped on it. The shortcut, the menu bar icon and opening at login are in Settings (⌘,).
 
 ### From Terminal
 
-The app's own program is also a command. 67 of the tools work this way:
+The app's own program is also a command. 77 of the tools work this way:
 
 ```bash
 /Applications/Dotkit.app/Contents/MacOS/Dotkit list
@@ -56,7 +60,7 @@ echo '*/15 9-17 * * 1-5' | /Applications/Dotkit.app/Contents/MacOS/Dotkit cron-e
 
 ### From AI apps
 
-Dotkit can serve the same 67 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
+Dotkit can serve the same 77 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
 
 ```json
 {
@@ -75,15 +79,21 @@ Then ask in plain words: "compress the videos on my Desktop", "merge these PDFs"
 
 - **Downloads folder:** the first time a tool saves a file.
 - **Screen recording:** when you pick what Record Screen should record.
-- **Camera and microphone:** when you press Start in Camera & Mic, or record your voice with the screen.
+- **Camera and microphone:** when you press Start in Camera & Mic or Record Audio, or record your voice with the screen.
 - **Speech recognition:** for Transcribe on macOS 14 and 15. Later versions do not ask.
 
 ## Build
 
-Xcode 16 or later.
+Xcode 26 or later.
 
 ```bash
 xcodebuild -project Dotkit.xcodeproj -scheme Dotkit -configuration Release build
+```
+
+To make the signed, notarized install image (needs a Developer ID certificate and a saved notarytool profile; the script says how):
+
+```bash
+Tools/package/package.sh
 ```
 
 ## Check
@@ -117,12 +127,13 @@ A tool is one file. It says what it is called, what it takes and what settings i
 - `Dotkit/Core/<shelf>`: the tools
 - `Dotkit/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
 - `Dotkit/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
-- `Tools`: checks, a sheet of every icon, the icon bake and the app icon
+- `Tools`: checks, a sheet of every icon, the icon bake, the app icon and packaging
 - `Vendor`: the sources of LAME and libwebp, unchanged, and the script that builds them
 
 ## What it does not do
 
-- Download videos from websites.
+- Download videos from websites, or write WebM.
+- Keep everything in a Word file when making a PDF: footnotes, comments, columns and merged table cells are lost.
 - Open a packed RAR for certain: only ones made by hand could be tried, as nothing on a Mac makes them.
 - Lock a PDF with an accent or an emoji in its password while printing or copying is switched off. The Mac's own PDF reader would not open it.
 - Write out speech in a language your Mac has no speech model for.
@@ -134,5 +145,5 @@ Dotkit is MIT. See `LICENSE`.
 
 Two libraries come inside the app, each under its own licence, with their sources in `Vendor`:
 
-- LAME 3.100, which writes MP3: LGPL. It is a separate library in the app, `libmp3lame.dylib`, so you can put your own build in its place.
+- LAME 3.100, which writes MP3: LGPL. It is a separate library in the app, `libmp3lame.dylib`, so you can put your own build in its place (sign the app again afterwards: `codesign --force --deep -s - Dotkit.app`).
 - libwebp 1.6.0, which writes WebP: BSD.
