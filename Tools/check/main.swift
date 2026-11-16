@@ -1,0 +1,48 @@
+// Runs every tool with no app, on made-up files, and checks what comes out.
+//
+// All of it:
+//   swiftc -O $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
+//
+// One shelf (here Images), which only needs that shelf's folder to compile:
+//   swiftc -O -D ONLY_IMAGES Dotkit/Core/Kit/*.swift Dotkit/Core/Images/*.swift \
+//     Tools/check/Support.swift Tools/check/ImagesChecks.swift Tools/check/main.swift -o /tmp/dotkit-check-images
+//
+// The folder given is emptied first. Nothing outside it is read or written.
+
+import Foundation
+
+scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files")
+try? FileManager.default.removeItem(at: scratch)
+try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+
+#if ONLY_IMAGES
+checkImages()
+#elseif ONLY_PDF
+checkPDF()
+#elseif ONLY_MEDIA
+checkMedia()
+#elseif ONLY_TEXT
+checkText()
+#elseif ONLY_FILES
+checkFiles()
+#elseif ONLY_DEVELOPER
+checkDeveloper()
+#elseif ONLY_SCREENS
+checkScreens()
+#else
+checkImages()
+checkPDF()
+checkMedia()
+checkText()
+checkFiles()
+checkDeveloper()
+checkScreens()
+section("Catalog")
+check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
+check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")
+check(Catalog.search("zzzz").isEmpty, "searching nonsense finds nothing")
+print("\n\(Catalog.all.count) tools")
+#endif
+
+print(failures == 0 ? "\nall \(passes) checks passed" : "\n\(failures) of \(passes + failures) checks FAILED")
+exit(failures == 0 ? 0 : 1)

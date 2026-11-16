@@ -1,0 +1,342 @@
+import QuickLookThumbnailing
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The working area of a tool that takes files: a display, the files, the settings, and the button.
+struct FileToolView: View {
+    @ObservedObject var session: FileSession
+    @State private var targeted = false
+    @State private var folder = Destination.label
+
+    private var tool: FileTool { session.tool }
+    private var color: UInt32 { tool.info.group.color }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            DotDisplay(text: session.headline, color: color, progress: session.fraction)
+            HStack(alignment: .top, spacing: 14) {
+                Group {
+                    if session.items.isEmpty { empty } else { list }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .panel(edge: targeted ? Color(hex: color, opacity: 0.85) : Ink.line)
+                if !tool.options.isEmpty {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Heading(text: "Options")
+                        OptionsView(options: tool.options, settings: $session.settings, tint: Color(hex: color))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(18)
+                    .frame(width: 284)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .panel()
+                    .disabled(session.phase != .idle)
+                    .opacity(session.phase == .idle ? 1 : 0.55)
+                }
+            }
+            footer
+        }
+        .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+            Dropped.urls(from: providers) { session.add($0) }
+            return true
+        }
+        .animation(.easeOut(duration: 0.18), value: session.phase)
+        .animation(.easeOut(duration: 0.18), value: session.items)
+    }
+
+    private var empty: some View {
+        VStack(spacing: 0) {
+            DotIcon(symbol: tool.info.symbol, color: color, pitch: 5, glow: targeted ? 1 : 0.35)
+                .padding(.bottom, 22)
+            Text("Drop \(Noun.of(tool, count: 2)) here")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Ink.primary)
+            Text(tool.takesFolders ? "or choose them" : "or a folder of them")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Ink.secondary)
+                .padding(.top, 4)
+                .padding(.bottom, 18)
+            QuietButton(title: "Choose…", height: 34) { choose() }
+            Text("Your originals are never changed.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Ink.faint)
+                .padding(.top, 22)
+        }
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(session.joined) { made in
+                        ResultRow(made: made, color: color)
+                    }
+                    ForEach(session.items) { item in
+                        FileRow(
+                            item: item, made: session.result(for: item), color: color, idle: session.phase == .idle,
+                            ordered: tool.together, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
+                        )
+                    }
+                }
+                .padding(8)
+            }
+            if session.phase == .idle {
+                Rectangle().fill(Ink.line).frame(height: 1)
+                HStack {
+                    QuietButton(title: "Add more…", symbol: "plus", height: 30) { choose() }
+                    Spacer()
+                    if tool.together {
+                        Text("They are joined in this order.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Ink.faint)
+                    }
+                    Spacer()
+                    QuietButton(title: "Clear", height: 30) { session.reset() }
+                }
+                .padding(10)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button { chooseFolder() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                    Text("Saves to \(folder)")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Ink.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Choose where new files go")
+            if let problem = session.problem {
+                Text(problem)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Ink.bad)
+                    .lineLimit(2)
+            }
+            Spacer()
+            switch session.phase {
+            case .idle:
+                MainButton(title: runTitle, enabled: session.ready) { session.run() }
+                    .keyboardShortcut(.defaultAction)
+            case .working:
+                QuietButton(title: "Stop") { session.stop() }
+            case .finished:
+                QuietButton(title: "Start over") { session.reset() }
+                MainButton(title: "Show in Finder") { reveal() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .frame(height: 40)
+    }
+
+    private var runTitle: String {
+        let count = session.items.count
+        if count == 0 { return tool.verb }
+        if count < tool.least { return "Add \(tool.least - count) more" }
+        return "\(tool.verb) \(count) \(Noun.of(tool, count: count))"
+    }
+
+    private func choose() {
+        let onlyFolders = tool.takesFolders && tool.accepts == [.folder]
+        session.add(Dropped.choose(files: !onlyFolders, kinds: tool.takesFolders ? [] : tool.accepts))
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.message = "New files will go into this folder."
+        if panel.runModal() == .OK, let url = panel.url {
+            Destination.choose(url)
+            folder = Destination.label
+        }
+    }
+
+    private func reveal() {
+        let files = session.made.compactMap { $0.output.file }
+        if files.isEmpty {
+            NSWorkspace.shared.open(Destination.folder)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting(files)
+        }
+    }
+}
+
+/// A small picture of a file.
+struct Thumbnail: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        Image(nsImage: image ?? NSWorkspace.shared.icon(forFile: url.path))
+            .resizable()
+            .aspectRatio(contentMode: image == nil ? .fit : .fill)
+            .frame(width: 36, height: 36)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .task(id: url) {
+                let request = QLThumbnailGenerator.Request(
+                    fileAt: url, size: CGSize(width: 36, height: 36), scale: 2, representationTypes: .thumbnail
+                )
+                if let made = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
+                    image = made.nsImage
+                }
+            }
+    }
+}
+
+/// One of the files given to the tool, and what became of it.
+struct FileRow: View {
+    let item: FileSession.Item
+    let made: FileSession.Made?
+    let color: UInt32
+    let idle: Bool
+    let ordered: Bool
+    let remove: () -> Void
+    let move: (Int) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Thumbnail(url: item.url)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(made?.output.file?.lastPathComponent ?? item.url.lastPathComponent)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Ink.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                detail
+            }
+            Spacer(minLength: 8)
+            if let made {
+                Change(before: item.bytes, made: made, color: color)
+            } else if idle, hovering {
+                if ordered {
+                    SmallIcon(symbol: "chevron.up") { move(-1) }
+                    SmallIcon(symbol: "chevron.down") { move(1) }
+                }
+                SmallIcon(symbol: "xmark") { remove() }
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 52)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Color.white.opacity(0.045) : .clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture(count: 2) {
+            NSWorkspace.shared.activateFileViewerSelecting([made?.output.file ?? item.url])
+        }
+        .onDrag { NSItemProvider(contentsOf: made?.output.file ?? item.url) ?? NSItemProvider() }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let made, made.output.failed {
+            Text(made.output.note)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Ink.bad)
+                .lineLimit(1)
+        } else if let made {
+            let note = made.output.note.isEmpty ? "" : " · " + made.output.note
+            Text(made.bytes > 0
+                ? "\(Bytes.text(item.bytes)) → \(Bytes.text(made.bytes))\(note)"
+                : [made.output.note, made.output.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Ink.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        } else {
+            Text(Bytes.text(item.bytes))
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Ink.secondary)
+        }
+    }
+}
+
+/// How much smaller or larger the new file is, or a tick when size is not the point.
+struct Change: View {
+    let before: Int64
+    let made: FileSession.Made
+    let color: UInt32
+
+    var body: some View {
+        if made.output.failed {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Ink.bad)
+        } else if let text = made.output.text {
+            SmallIcon(symbol: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .help("Copy")
+        } else if before > 0, made.bytes > 0, made.bytes < before, made.output.file?.isFolder == false {
+            // Only a saving is worth a number; a file that grew or stayed the same gets a tick.
+            let share = Int((Double(before - made.bytes) / Double(before) * 100).rounded())
+            Text(share == 0 ? "−<1%" : "−\(share)%")
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(Color(hex: color))
+        } else {
+            Image(systemName: "checkmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color(hex: color))
+        }
+    }
+}
+
+/// A result that came from all the files together.
+struct ResultRow: View {
+    let made: FileSession.Made
+    let color: UInt32
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let file = made.output.file { Thumbnail(url: file) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(made.output.file?.lastPathComponent ?? made.output.note)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Ink.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text([made.bytes > 0 ? Bytes.text(made.bytes) : "", made.output.note].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Ink.secondary)
+            }
+            Spacer()
+            Image(systemName: made.output.failed ? "exclamationmark.triangle.fill" : "checkmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(made.output.failed ? Ink.bad : Color(hex: color))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 56)
+        .panel(radius: 12, fill: Color(hex: color, opacity: 0.09), edge: Color(hex: color, opacity: 0.35))
+        .padding(.bottom, 6)
+        .onTapGesture(count: 2) {
+            if let file = made.output.file { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        }
+        .onDrag { made.output.file.flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
+    }
+}
+
+/// A small round button with only a symbol.
+struct SmallIcon: View {
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Ink.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.white.opacity(0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(Press())
+    }
+}

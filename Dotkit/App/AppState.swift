@@ -1,0 +1,315 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Which page is showing, and the work in progress in every tool that has been opened. A tool keeps its
+/// files, settings and text while another one is used.
+final class AppState: ObservableObject {
+    /// The id of the tool on screen. Nil is the home page.
+    @Published var open: String?
+    @Published var query = ""
+    /// The tool under the pointer on the home page.
+    @Published var pointed: String?
+
+    private var fileSessions: [String: FileSession] = [:]
+    private var textSessions: [String: TextSession] = [:]
+
+    func files(_ tool: FileTool) -> FileSession {
+        if let session = fileSessions[tool.info.id] { return session }
+        let session = FileSession(tool: tool)
+        fileSessions[tool.info.id] = session
+        return session
+    }
+
+    func text(_ tool: TextTool) -> TextSession {
+        if let session = textSessions[tool.info.id] { return session }
+        let session = TextSession(tool: tool)
+        textSessions[tool.info.id] = session
+        return session
+    }
+
+    /// Files dropped on the home page, or on the app's icon, before a tool was chosen.
+    @Published private(set) var held: [URL] = []
+
+    func hold(_ urls: [URL]) {
+        held = urls
+        if !urls.isEmpty, open != nil { show(nil) }
+    }
+
+    /// Whether a tool could do something with these files.
+    static func fits(_ tool: Tool, _ urls: [URL]) -> Bool {
+        if let tool = tool as? FileTool {
+            if tool.takesFolders { return true }
+            // What is inside a folder is not looked at here; it might fit.
+            return urls.contains { $0.isFolder || $0.isOne(of: tool.accepts) }
+        }
+        switch tool.info.id {
+        case "batch-rename": return true
+        case "find-duplicates": return urls.contains { $0.isFolder }
+        case "qr-code": return urls.contains { $0.isOne(of: [.image]) }
+        default: return false
+        }
+    }
+
+    /// The tools used last, newest first.
+    @Published private(set) var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentTools") ?? []
+
+    func show(_ id: String?) {
+        if let id {
+            recent.removeAll { $0 == id }
+            recent.insert(id, at: 0)
+            recent = Array(recent.prefix(5))
+            UserDefaults.standard.set(recent, forKey: "recentTools")
+            // Files that were waiting for a tool go to the one just picked.
+            if !held.isEmpty, let tool = Catalog.tool(id) {
+                if let tool = tool as? FileTool {
+                    files(tool).add(held)
+                } else if id == "batch-rename" {
+                    RenameModel.shared.add(held)
+                } else if id == "find-duplicates" {
+                    DuplicatesModel.shared.add(held)
+                } else if id == "qr-code", let picture = held.first(where: { $0.isOne(of: [.image]) }) {
+                    QRModel.shared.read(picture)
+                }
+                held = []
+            }
+        }
+        pointed = nil
+        withAnimation(.easeOut(duration: 0.2)) { open = id }
+    }
+}
+
+/// Where new files go.
+enum Destination {
+    private static let key = "outputFolder"
+
+    static var folder: URL {
+        if let path = ProcessInfo.processInfo.environment["DOTKIT_OUTPUT"] { return URL(fileURLWithPath: path) }
+        if let path = UserDefaults.standard.string(forKey: key) { return URL(fileURLWithPath: path) }
+        return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Look.name, isDirectory: true)
+    }
+
+    static func choose(_ url: URL) {
+        UserDefaults.standard.set(url.path, forKey: key)
+    }
+
+    /// The folder in a few words: its own name and the one it is in.
+    static var label: String {
+        folder.pathComponents.suffix(2).joined(separator: "/")
+    }
+}
+
+/// What to call the files a tool takes.
+enum Noun {
+    static func of(_ tool: FileTool, count: Int) -> String {
+        let kinds = tool.accepts
+        func all(_ kind: UTType) -> Bool { !kinds.isEmpty && kinds.allSatisfy { $0.conforms(to: kind) } }
+        let one = count == 1
+        if all(.image) { return one ? "image" : "images" }
+        if all(.pdf) { return one ? "PDF" : "PDFs" }
+        if all(.movie) { return one ? "video" : "videos" }
+        if all(.audio) { return one ? "audio file" : "audio files" }
+        if tool.takesFolders, kinds.isEmpty || kinds == [.folder] { return one ? "folder" : "folders" }
+        return one ? "file" : "files"
+    }
+}
+
+/// Lets a job be stopped from another thread.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+}
+
+/// The files given to a file tool, its settings, and what it made of them.
+final class FileSession: ObservableObject {
+    struct Item: Identifiable, Equatable {
+        let id = UUID()
+        let url: URL
+        let bytes: Int64
+    }
+
+    struct Made: Identifiable {
+        let id = UUID()
+        let output: Output
+        let bytes: Int64
+    }
+
+    enum Phase: Equatable {
+        case idle
+        case working(Double, String)
+        case finished
+    }
+
+    let tool: FileTool
+    @Published var items: [Item] = []
+    @Published var settings: Settings
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var made: [Made] = []
+    @Published var problem: String?
+    private var flag = StopFlag()
+    private var lastReport = Date.distantPast
+
+    init(tool: FileTool) {
+        self.tool = tool
+        settings = Settings(for: tool.options)
+    }
+
+    func add(_ urls: [URL]) {
+        if phase == .finished { reset() }
+        guard phase == .idle else { return }
+        let found = tool.takesFolders ? urls : FileList.gather(urls, kinds: tool.accepts)
+        for url in found where !items.contains(where: { $0.url == url }) {
+            items.append(Item(url: url, bytes: url.bytes))
+        }
+        problem = found.isEmpty && !urls.isEmpty ? "This tool does not take that kind of file." : nil
+    }
+
+    func remove(_ item: Item) {
+        items.removeAll { $0.id == item.id }
+    }
+
+    func move(_ item: Item, by step: Int) {
+        guard let index = items.firstIndex(of: item), items.indices.contains(index + step) else { return }
+        items.swapAt(index, index + step)
+    }
+
+    func reset() {
+        items = []
+        made = []
+        phase = .idle
+        problem = nil
+    }
+
+    var ready: Bool {
+        phase == .idle && items.count >= tool.least
+    }
+
+    /// What was made from `item`, once the job has finished.
+    func result(for item: Item) -> Made? {
+        made.first { $0.output.source == item.url }
+    }
+
+    /// Results that did not come from one file alone, such as a merged PDF.
+    var joined: [Made] {
+        made.filter { $0.output.source == nil }
+    }
+
+    func run() {
+        guard ready else { return }
+        let tool = self.tool, inputs = items.map(\.url), settings = self.settings, folder = Destination.folder
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            problem = "The folder for new files could not be made."
+            return
+        }
+        let flag = StopFlag()
+        self.flag = flag
+        made = []
+        problem = nil
+        phase = .working(0, "")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let job = Job(inputs: inputs, settings: settings, folder: folder, report: { fraction, label in
+                DispatchQueue.main.async {
+                    guard let self, self.flag === flag, case .working = self.phase else { return }
+                    // The screen need not hear about every step.
+                    let now = Date()
+                    guard now.timeIntervalSince(self.lastReport) > 0.03 || fraction >= 1 else { return }
+                    self.lastReport = now
+                    self.phase = .working(fraction, label)
+                }
+            }, stopped: { flag.isSet })
+            let result = Result { try tool.run(job) }
+            let made = ((try? result.get()) ?? []).map { Made(output: $0, bytes: $0.file?.bytes ?? 0) }
+            DispatchQueue.main.async {
+                guard let self, self.flag === flag else { return }
+                switch result {
+                case .success:
+                    self.made = made
+                    self.phase = .finished
+                case .failure(let error):
+                    self.phase = .idle
+                    if !(error is Stopped) { self.problem = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        flag.set()
+    }
+
+    /// How far along the job is, while it runs.
+    var fraction: Double? {
+        if case .working(let fraction, _) = phase { return fraction }
+        return nil
+    }
+
+    /// The words for the display.
+    var headline: String {
+        switch phase {
+        case .working(_, let label):
+            return label.isEmpty ? tool.doing : "\(tool.doing) \(label)"
+        case .idle:
+            if items.isEmpty { return "Drop \(Noun.of(tool, count: 2)) here" }
+            let total = items.reduce(Int64(0)) { $0 + $1.bytes }
+            return "\(items.count) \(Noun.of(tool, count: items.count)) · \(Bytes.text(total))"
+        case .finished:
+            let failed = made.filter { $0.output.failed }.count, good = made.count - failed
+            if good == 0 { return failed == 1 ? "That did not work" : "None of them worked" }
+            if failed > 0 { return "\(good) done · \(failed) failed" }
+            let after = made.reduce(Int64(0)) { $0 + $1.bytes }
+            let before = items.filter { result(for: $0) != nil }.reduce(Int64(0)) { $0 + $1.bytes }
+            if before > 0, after > 0, after < before, joined.isEmpty {
+                let share = Int((Double(before - after) / Double(before) * 100).rounded())
+                return "Saved \(Bytes.text(before - after)) · \(share)% smaller"
+            }
+            return after > 0 ? "Done · \(Bytes.text(after))" : "Done"
+        }
+    }
+}
+
+/// The text typed into a text tool, its settings, and the result.
+final class TextSession: ObservableObject {
+    let tool: TextTool
+    @Published var input: [String: String] {
+        didSet { if tool.button == nil { refresh() } }
+    }
+    @Published var settings: Settings {
+        didSet { refresh() }
+    }
+    @Published private(set) var result = TextResult()
+    private var ticket = 0
+
+    init(tool: TextTool) {
+        self.tool = tool
+        input = Dictionary(uniqueKeysWithValues: tool.slots.map { ($0.key, $0.start) })
+        settings = Settings(for: tool.options)
+        refresh()
+    }
+
+    /// Works the result out again, off the main thread. Only the latest answer is shown.
+    func refresh() {
+        ticket += 1
+        let mine = ticket, tool = self.tool, input = self.input, settings = self.settings
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = tool.run(input, settings)
+            DispatchQueue.main.async {
+                guard let self, self.ticket == mine else { return }
+                self.result = result
+            }
+        }
+    }
+}

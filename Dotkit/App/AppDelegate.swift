@@ -1,0 +1,216 @@
+import AppKit
+import SwiftUI
+
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static func main() {
+        Command.runIfAsked()
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+
+    private var window: NSWindow?
+    private let state = AppState()
+    private let trial = Trial()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // A trial run takes a picture of itself and quits. It stays out of the Dock and out of the way.
+        NSApp.setActivationPolicy(trial.isOn ? .accessory : .regular)
+        buildMenu()
+        trial.prepare(state)
+
+        let host = NSHostingController(rootView: Root(state: state))
+        host.sizingOptions = []
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.title = Look.name
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.isMovableByWindowBackground = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(Ink.background)
+        window.contentMinSize = NSSize(width: 900, height: 640)
+        window.setContentSize(trial.size ?? NSSize(width: 1100, height: 780))
+        window.center()
+        self.window = window
+
+        if trial.isOn {
+            // Pictures are taken on the sharpest screen, or the plainest one when DOTKIT_SCREEN=1x.
+            let plain = ProcessInfo.processInfo.environment["DOTKIT_SCREEN"] == "1x"
+            let screens = NSScreen.screens.sorted { $0.backingScaleFactor < $1.backingScaleFactor }
+            if let screen = plain ? screens.first : screens.last {
+                let area = screen.visibleFrame
+                window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
+            }
+            window.orderBack(nil)
+            trial.finish(state, window)
+        } else {
+            window.setFrameAutosaveName("DotkitWindow")
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Files dropped on the app's icon are held on the home page until a tool is picked.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        state.hold(urls.filter(\.isFileURL))
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func goHome(_ sender: Any?) {
+        state.show(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func buildMenu() {
+        let bar = NSMenu()
+
+        let app = NSMenu()
+        app.addItem(withTitle: "About \(Look.name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide \(Look.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let others = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        others.keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit \(Look.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let file = NSMenu(title: "File")
+        let home = file.addItem(withTitle: "All Tools", action: #selector(goHome(_:)), keyEquivalent: "k")
+        home.target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+
+        for menu in [app, file, edit, windows] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            bar.addItem(item)
+        }
+        NSApp.mainMenu = bar
+        NSApp.windowsMenu = windows
+    }
+}
+
+/// The whole window: the name across the top, then the home page or one tool.
+struct Root: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // The strip the window is dragged by. Nothing here can be clicked.
+            DotLine(text: Look.name.uppercased(), color: 0xFFFFFF, pitch: 2, glow: 0.3)
+                .opacity(0.42)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+            if let id = state.open, let tool = Catalog.tool(id) {
+                ToolScreen(tool: tool, state: state)
+                    .id(id)
+                    .transition(.opacity.combined(with: .offset(y: 10)))
+            } else {
+                Home(state: state)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Ink.background)
+        .ignoresSafeArea()
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// Switches for trying the app without touching it, set in the environment:
+///
+///   DOTKIT_SHOT=<file.png>     take a picture of the window when everything has settled, then quit
+///   DOTKIT_SIZE=1100x780       the size of the window's contents
+///   DOTKIT_OPEN=<tool id>      open a tool
+///   DOTKIT_SEARCH=<words>      type into the search box
+///   DOTKIT_POINT=<tool id>     light a tile as if the pointer were on it
+///   DOTKIT_FILES=<paths>       give the tool these files, one path to a line
+///   DOTKIT_SET=key=value,...   change the tool's settings
+///   DOTKIT_TEXT=<text>         type into the tool's first box (DOTKIT_TEXT2 for the second)
+///   DOTKIT_RUN=1               press the tool's button
+///   DOTKIT_OUTPUT=<folder>     where new files go, instead of the folder in Downloads
+struct Trial {
+    private let env = ProcessInfo.processInfo.environment
+
+    /// What the tools with their own screens are given in a trial run.
+    static let files = (ProcessInfo.processInfo.environment["DOTKIT_FILES"] ?? "").split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
+    static let text = ProcessInfo.processInfo.environment["DOTKIT_TEXT"]
+    static let presses = ProcessInfo.processInfo.environment["DOTKIT_RUN"] != nil
+    /// Set by a screen while it is working, so the picture waits for it.
+    static var busy = false
+
+    var isOn: Bool { env["DOTKIT_SHOT"] != nil }
+
+    var size: NSSize? {
+        let parts = (env["DOTKIT_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        return parts.count == 2 ? NSSize(width: parts[0], height: parts[1]) : nil
+    }
+
+    func prepare(_ state: AppState) {
+        if let query = env["DOTKIT_SEARCH"] { state.query = query }
+        if env["DOTKIT_OPEN"] == nil, !Trial.files.isEmpty { state.hold(Trial.files) }
+        if let id = env["DOTKIT_POINT"] { state.pointed = id }
+        guard let id = env["DOTKIT_OPEN"], let tool = Catalog.tool(id) else { return }
+        state.open = id
+        let changes = (env["DOTKIT_SET"] ?? "").split(separator: ",").compactMap { pair -> (String, String)? in
+            let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? (parts[0], parts[1]) : nil
+        }
+        if let tool = tool as? FileTool {
+            let session = state.files(tool)
+            for (key, value) in changes { session.settings[key] = value }
+            let paths = (env["DOTKIT_FILES"] ?? "").split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
+            if !paths.isEmpty { session.add(paths) }
+            if env["DOTKIT_RUN"] != nil { session.run() }
+        } else if let tool = tool as? TextTool {
+            let session = state.text(tool)
+            for (key, value) in changes { session.settings[key] = value }
+            if let text = env["DOTKIT_TEXT"], let slot = tool.slots.first { session.input[slot.key] = text }
+            if let text = env["DOTKIT_TEXT2"], tool.slots.count > 1 { session.input[tool.slots[1].key] = text }
+        }
+    }
+
+    /// Waits for any job to end and the screen to settle, saves a picture of the window, and quits.
+    func finish(_ state: AppState, _ window: NSWindow) {
+        guard let path = env["DOTKIT_SHOT"] else { return }
+        let began = Date()
+        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
+            var busy = false
+            if let id = state.open, let tool = Catalog.tool(id) as? FileTool, env["DOTKIT_RUN"] != nil {
+                busy = state.files(tool).phase != .finished && state.files(tool).problem == nil
+            }
+            let waited = Date().timeIntervalSince(began)
+            guard (!busy && !Trial.busy && waited > 1.2) || waited > 180 else { return }
+            timer.invalidate()
+            // One more moment for the last change to be drawn.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                    print("SHOT \(path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                }
+                exit(0)
+            }
+        }
+    }
+}

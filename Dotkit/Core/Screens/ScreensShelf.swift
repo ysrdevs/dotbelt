@@ -1,0 +1,31 @@
+import Foundation
+
+/// The tools that have a screen of their own instead of the usual one.
+enum ScreensShelf {
+    static let tools: [Tool] = [
+        ScreenTool(info: ToolInfo(
+            id: "color-picker", name: "Colour Picker", summary: "Pick any colour on screen and copy it as code.",
+            group: .images, symbol: "eyedropper", words: ["color", "hex", "rgb", "hsl", "eyedropper", "sample"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "qr-code", name: "QR Code", summary: "Make a QR code, or read one from a picture.",
+            group: .files, symbol: "qrcode", words: ["barcode", "scan", "wifi", "link"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "batch-rename", name: "Batch Rename", summary: "Rename many files at once, and undo it.",
+            group: .files, symbol: "character.cursor.ibeam", words: ["rename", "number", "replace", "prefix", "suffix"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "find-duplicates", name: "Find Duplicates", summary: "Find files that are the same and bin the extras.",
+            group: .files, symbol: "square.on.square", words: ["duplicate", "copies", "identical", "space", "clean"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "keep-awake", name: "Keep Awake", summary: "Stop this Mac from sleeping for as long as you choose.",
+            group: .mac, symbol: "cup.and.saucer.fill", words: ["caffeine", "sleep", "screen", "insomnia", "amphetamine"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "speed-test", name: "Speed Test", summary: "Measure download, upload and delay with Apple's test.",
+            group: .mac, symbol: "speedometer", words: ["internet", "network", "wifi", "bandwidth", "mbps", "ping"]
+        )),
+    ]
+}

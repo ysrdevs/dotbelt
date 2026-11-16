@@ -1,0 +1,17 @@
+import Foundation
+
+/// The tools on this shelf, in the order they are shown. To add one, write its file in this folder and
+/// add it here.
+enum PDFShelf {
+    static let tools: [Tool] = [
+        MergePDF(),
+        CompressPDF(),
+        SplitPDF(),
+        ImagesToPDF(),
+        PDFToImages(),
+        ExtractPages(),
+        RotatePDF(),
+        ProtectPDF(),
+        UnlockPDF(),
+    ]
+}
