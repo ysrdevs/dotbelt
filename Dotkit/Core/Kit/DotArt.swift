@@ -23,7 +23,13 @@ enum DotArt {
     /// How bright an unlit dot is.
     static let restLevel = 0.085
 
-    private static let kept = NSCache<NSString, CGImage>()
+    /// Pictures already made. Only so many are kept: a clock that counts makes a new line of dots every
+    /// second, and with no limit they would pile up for as long as the app is open.
+    private static let kept: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
     /// The picture for `spec` at `scale` pixels to a point. It is `margin` dots bigger than the grid on
@@ -35,7 +41,7 @@ enum DotArt {
         let key = "\(hasher.finalize())-\(spec.columns)x\(spec.rows)-\(spec.cells.count)" as NSString
         if let image = kept.object(forKey: key) { return image }
         let image = draw(spec, scale: scale)
-        kept.setObject(image, forKey: key)
+        kept.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 

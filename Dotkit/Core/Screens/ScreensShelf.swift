@@ -31,6 +31,9 @@ enum ScreensShelf {
             id: "speed-test", name: "Speed Test", summary: "Measure download, upload and delay with Apple's test.",
             group: .mac, symbol: "speedometer", words: ["internet", "network", "wifi", "bandwidth", "mbps", "ping"]
         )),
+        ScreenTool(info: Keys.info),
+        ScreenTool(info: Patterns.info),
+        ScreenTool(info: Levels.info),
         ScreenTool(info: ToolInfo(
             id: "uninstall-apps", name: "Uninstall Apps", summary: "Remove an app and everything it left behind.",
             group: .mac, symbol: "xmark.app", words: ["remove", "delete", "leftovers", "clean", "appcleaner", "trash", "caches", "preferences"]

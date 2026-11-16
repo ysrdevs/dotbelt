@@ -387,8 +387,8 @@ struct UninstallScreen: View {
             .padding(.top, 12)
             HStack(spacing: 18) {
                 if moved == nil {
-                    Key(text: "The app", value: Bytes.text(app), color: Color(hex: color))
-                    Key(text: "Left behind", value: Bytes.text(rest), color: Color(hex: color, opacity: 0.45))
+                    BarKey(text: "The app", value: Bytes.text(app), color: Color(hex: color))
+                    BarKey(text: "Left behind", value: Bytes.text(rest), color: Color(hex: color, opacity: 0.45))
                 } else {
                     Text(plan.items.count == 1 ? "One thing is still on this Mac" : "\(plan.items.count) things are still on this Mac")
                         .font(.system(size: 11.5, weight: .medium))
@@ -594,7 +594,7 @@ private struct ShareBar: View {
 }
 
 /// What a part of the bar stands for.
-private struct Key: View {
+private struct BarKey: View {
     let text: String
     let value: String
     let color: Color

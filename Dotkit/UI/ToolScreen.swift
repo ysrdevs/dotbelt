@@ -55,6 +55,9 @@ enum Screens {
         case "keep-awake": AwakeScreen()
         case "speed-test": SpeedScreen()
         case "record-screen": RecordScreen()
+        case "keyboard-test": KeyboardScreen()
+        case "display-test": DisplayScreen()
+        case "camera-mic-check": CameraScreen()
         case "uninstall-apps": UninstallScreen()
         case "login-items": LoginItemsScreen()
         default:

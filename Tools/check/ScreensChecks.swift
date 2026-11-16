@@ -118,4 +118,304 @@ func checkScreens() {
         check(matches.last?.files.map(\.lastPathComponent) == ["small 1.txt", "small 2.txt"], "files that differ only in the last byte, empty files and hidden files are not matched")
         check(((try? Duplicates.find(in: [folder, folder])) ?? []).count == 2, "giving the same folder twice changes nothing")
     }
+    checkHardware()
+}
+
+import CoreMedia
+
+/// Keyboard Test, Display Test and Camera & Mic: the parts that need no window.
+func checkHardware() {
+    // Keyboard Test: the map of keys
+    do {
+        let short = Board(), long = Board(full: true)
+        let shortEuropean = Board(european: true), longEuropean = Board(full: true, european: true)
+        let boards = [short, shortEuropean, long, longEuropean]
+        let counts = boards.map { Keys.keys(on: $0).count }
+        check(counts == [77, 78, 108, 109], "the short keyboard has 77 keys and the long one 108, and one more each with a European layout \(counts)")
+        print("     \(Keys.columns(short)) by \(Keys.rows) dots short, \(Keys.columns(long)) by \(Keys.rows) long")
+
+        var once = true, inside = true, apart = true, found = true
+        for board in boards {
+            let keys = Keys.keys(on: board), columns = Keys.columns(board)
+            let codes = keys.map(\.code) + keys.compactMap(\.also)
+            if Set(codes).count != codes.count { once = false }
+            var taken = [Bool](repeating: false, count: columns * Keys.rows)
+            for key in keys {
+                if key.x < 0 || key.y < 0 || key.x + key.wide > columns || key.y + key.tall > Keys.rows { inside = false; continue }
+                for row in 0..<key.tall {
+                    for column in 0..<key.wide where key.has(column, row) {
+                        let place = (key.y + row) * columns + key.x + column
+                        if taken[place] { apart = false }
+                        taken[place] = true
+                    }
+                }
+                if Keys.key(key.code, on: board) != key { found = false }
+                if let also = key.also, Keys.key(also, on: board) != key { found = false }
+            }
+            // The keys and the power button's outline are all that the picture of a keyboard holds.
+            let drawn = Keys.picture(board, body: 1, mark: 2).filter { $0 != 0 }.count
+            if drawn != taken.filter({ $0 }).count + 36 { inside = false }
+        }
+        check(once, "no key code is on a keyboard twice")
+        check(inside && apart, "every key lies inside its keyboard and no two keys share a dot")
+        check(found, "every key of every keyboard is found again by its code")
+
+        let nowhere: Set<UInt16> = [72, 73, 74, 90, 93, 94, 95, 102, 104, 110]
+        let placed = Keys.codes.filter { Keys.key($0, on: longEuropean) != nil }
+        check(Keys.codes.count == 120 && Set(Keys.codes).subtracting(placed) == nowhere, "every key code maps to a place on the long European keyboard, but for ten that no Mac keyboard drawn here has (\(placed.count) of \(Keys.codes.count))")
+        check(Keys.codes.allSatisfy { !Keys.name($0).hasPrefix("KEY ") } && Keys.name(200) == "KEY 200", "every key code has a name, and an unknown one is named by its number")
+        check(Keys.key(114, on: long)?.code == 63 && Keys.key(114, on: short) == nil, "Help, where older keyboards have it, lands on fn on the long keyboard")
+        let both = Set(Keys.keys(on: short).map(\.code)).subtracting(Keys.keys(on: long).map(\.code))
+        check(both.isEmpty && Keys.key(62, on: short) == nil && Keys.key(62, on: long) != nil, "the long keyboard has every key of the short one, and a right control key besides")
+
+        func key(_ code: UInt16, _ board: Board = Board()) -> Key { Keys.key(code, on: board) ?? Key(code: code, x: -1, y: -1, wide: 0, tall: 0) }
+        /// How many ordinary keys wide a key is.
+        func units(_ code: UInt16, _ board: Board = Board()) -> Double { Double(key(code, board).wide + 1) / Double(Keys.step) }
+        check(units(0) == 1 && units(48) == 1.5 && units(51) == 1.5 && units(57) == 1.75 && units(36) == 1.75 && units(56) == 2.25 && units(60) == 2.25 && units(55) == 1.25 && units(49) == 5 && units(53) == 1.5, "keys have the widths of the real thing: tab 1.5, caps lock 1.75, shift 2.25, command 1.25, space 5")
+        check(units(59, long) == 1.5 && units(58, long) == 1.25 && units(55, long) == 1.5 && units(49, long) == 6 && units(82, long) == 2, "the long keyboard has its own bottom row and a double zero key")
+        var level = true, flush = true
+        for board in boards {
+            let main = Keys.keys(on: board).filter { $0.x < Keys.columns(short) }
+            for row in 0..<6 {
+                let line = main.filter { ($0.y / Keys.step...($0.y + $0.tall - 1) / Keys.step).contains(row) }.sorted { $0.x < $1.x }
+                if line.first?.x != 0 { flush = false }
+                // Every row ends at the same column, the top one a key short for the power button.
+                let end = line.map { $0.x + $0.wide }.max() ?? 0
+                if end != (row == 0 ? Keys.power.x - 1 : Keys.columns(short)) { flush = false }
+                for (one, next) in zip(line, line.dropFirst()) where next.x != one.x + one.wide + 1 && next.y == one.y && one.cutTall == 0 && next.cutTall == 0 { level = false }
+            }
+            if main.contains(where: { $0.y % Keys.step != 0 && ![123, 124, 125].contains($0.code) }) { level = false }
+        }
+        check(level && flush, "keys sit in six level rows with one dot between neighbours, and every row starts and ends flush")
+        check(key(12).x == 18 && key(0).x == 21 && key(6).x == 27 && key(13).x - key(12).x == 12, "the letter rows step in by a half, three quarters and one and a quarter keys, as on the real thing")
+        let arrows = [123, 126, 125, 124].map { key(UInt16($0)) }
+        check(arrows.allSatisfy { $0.tall == 5 } && arrows[1].x == arrows[2].x && arrows[1].y + 6 == arrows[2].y && arrows[0].y == arrows[2].y && arrows[3].y == arrows[2].y && arrows[0].x + 12 == arrows[2].x, "the short keyboard's arrows are an upside-down T of half-height keys")
+        let enter = key(76, long), tall = key(36, shortEuropean)
+        check(enter.tall == 23 && enter.y == key(83, long).y && key(126, long).x == key(125, long).x && key(126, long).y + 12 == key(125, long).y, "the long keyboard has a two-row enter key and full-height arrows")
+        check(tall.tall == 23 && tall.has(1, 5) && !tall.has(1, 15) && tall.has(4, 15) && key(42, shortEuropean).y == 36 && key(42, shortEuropean).x + 12 == tall.x + 3, "the European return key spans two rows, narrower below, with the backslash key beside it")
+        check(key(10, shortEuropean).x == 0 && key(10, shortEuropean).y == 12 && key(50, shortEuropean).y == 48 && units(56, shortEuropean) == 1.25 && key(6, shortEuropean).x == key(6).x && Keys.key(10, on: short) == nil, "the European layout has its extra key top left and the backtick beside a short left shift")
+
+        var legends = true, shapes = 0
+        for board in boards {
+            for key in Keys.keys(on: board) {
+                let glyph = Keys.legend(key)?.dots ?? []
+                if key.code == 49 { if !glyph.isEmpty { legends = false }; continue }
+                let across = glyph.first?.count ?? 0, lit = glyph.joined().filter { $0 }.count
+                if glyph.isEmpty || lit == 0 || glyph.contains(where: { $0.count != across }) { legends = false }
+                // A dot to spare at each side, and at the top and bottom of a full-height key.
+                if across > key.wide - 2 || glyph.count > key.tall - 2 { legends = false }
+                if Keys.cells(key, body: 1, mark: 2).filter({ $0 == 2 }).count != lit { legends = false }
+                shapes += 1
+            }
+        }
+        check(legends, "every key but the space bar has a legend that fits inside it with room to spare (\(shapes) looked at)")
+        check(Keys.glyph("F12").first?.count == 9 && Keys.glyph("F12").count == 5 && Keys.glyph("A").count == 7 && Keys.glyph("A") != Keys.glyph("S") && Keys.glyph("\\").joined().filter { $0 }.count == 5, "function keys are spelled in small letters and the rest in the display's own")
+        let lit = Keys.cells(key(0), body: 255, mark: 0)
+        check(lit.count == 121 && lit[0] == 0 && lit[10] == 0 && lit[120] == 0 && lit[1] == 255 && lit.filter { $0 == 255 }.count == 121 - 4 - 18, "a lit key is a block of dots with rounded corners and its letter left dark")
+    }
+
+    // Keyboard Test: hearing keys
+    do {
+        let short = Board(), long = Board(full: true)
+        check(Keys.down(56, flags: 0x20102) == true && Keys.down(60, flags: 0x20102) == false, "left shift going down is told from right shift")
+        check(Keys.down(60, flags: 0x20106) == true && Keys.down(56, flags: 0x20104) == false && Keys.down(60, flags: 0x100) == false, "with both shifts down, each is seen to come up by itself")
+        check(Keys.down(55, flags: 0x100108) == true && Keys.down(54, flags: 0x100110) == true && Keys.down(58, flags: 0x80120) == true && Keys.down(61, flags: 0x80140) == true && Keys.down(59, flags: 0x40101) == true && Keys.down(62, flags: 0x42100) == true && Keys.down(63, flags: 0x800100) == true, "command, option and control are heard left and right, and fn too")
+        check(Keys.down(56, flags: 0x20000) == true && Keys.down(56, flags: 0) == false && Keys.down(57, flags: 0x10100) == nil && Keys.down(0, flags: 0) == nil, "a keyboard that does not say which side still lights a key, and caps lock only says it was pressed")
+        check(Keys.flags([56, 54]) == 0x120012 && Keys.down(54, flags: Keys.flags([56, 54])) == true && Keys.flags([]) == 0, "the flags for held modifier keys are put together the way they are read")
+
+        var typing = Typing()
+        check(typing.status(on: short) == "PRESS EVERY KEY · 0 OF 77", "before any key the display asks for them")
+        typing.press(0, on: short)
+        typing.press(56, on: short)
+        check(typing.held == [0, 56] && typing.status(on: short) == "LEFT SHIFT · 2 OF 77 KEYS", "two held keys are both down, and the display names the last and counts")
+        check(typing.light(Keys.key(56, on: short)!) == 2 && typing.light(Keys.key(60, on: short)!) == 0, "left shift is lit and right shift is not")
+        typing.release(0, on: short)
+        check(typing.held == [56] && typing.light(Keys.key(0, on: short)!) == 1 && typing.count(on: short) == 2, "a released key stays softly lit and still counts")
+        typing.release(56, on: short)
+
+        // On a short keyboard fn turns the arrows into Home and the rest.
+        typing.press(63, on: short)
+        let pressed = typing.press(115, on: short)
+        check(pressed == 123 && typing.held == [63, 123] && typing.worked.contains(123) && !typing.worked.contains(115), "fn with the left arrow lights the left arrow, not Home")
+        typing.release(63, on: short)
+        typing.release(115, on: short)
+        check(typing.held.isEmpty, "and it goes out when let go, whichever of the two came up first")
+        check(Keys.settle(115, on: long, fn: true) == 115 && Keys.settle(117, on: short, fn: true) == 51 && Keys.settle(76, on: short, fn: true) == 36 && Keys.settle(114, on: long, fn: false) == 63, "on the long keyboard Home is Home, and fn with delete or return is undone the same way")
+        check(Keys.board(for: 115, from: short) == long && Keys.board(for: 89, from: short) == long && Keys.board(for: 10, from: short) == Board(european: true) && Keys.board(for: 10, from: long) == Board(full: true, european: true) && Keys.board(for: 0, from: short) == short && Keys.board(for: 93, from: short) == short, "a key the keyboard on screen lacks brings up the one that has it")
+
+        typing.press(93, on: short)
+        check(typing.status(on: short) == "YEN · NOT SHOWN HERE" && typing.count(on: short) == 4, "a key no keyboard here has is named and not counted")
+        var all = Typing()
+        for key in Keys.keys(on: long) {
+            all.press(key.code, on: long)
+            all.release(key.code, on: long)
+        }
+        check(all.status(on: long) == "✓ ALL 108 KEYS WORK" && all.held.isEmpty && all.count(on: short) == 77, "when every key has worked the display says so")
+        var longest = ""
+        for code in Keys.codes {
+            var one = all
+            one.press(code, on: Board(full: true, european: true))
+            let status = one.status(on: Board(full: true, european: true))
+            if status.count > longest.count { longest = status }
+        }
+        check(longest.count <= 32, "the longest thing the display is asked to say fits it (\(longest))")
+        typing.press(0, on: short)
+        typing.letGo()
+        check(typing.held.isEmpty && typing.worked.contains(0), "when the app goes to the back every key is let go, and what worked is kept")
+
+        check(Keys.pitch(short, width: 808, height: 340, scale: 2) == 4.5 && Keys.pitch(short, width: 808, height: 340, scale: 1) == 4 && Keys.pitch(long, width: 808, height: 340, scale: 1) == 3 && Keys.pitch(short, width: 4000, height: 4000, scale: 2) == 7 && Keys.pitch(short, width: 808, height: 200, scale: 2) == 2.5, "the dots are as large as fits, and always a whole number of pixels")
+        check(Keys.media[3] == 122 && Keys.media[2] == 120 && Keys.media[16] == 100 && Keys.media[7] == 109 && Keys.media[1] == 103 && Keys.media[0] == 111 && Keys.media[9] == nil, "brightness, play and sound keys are traced back to their function keys")
+    }
+
+    // Display Test
+    do {
+        /// The blocks of a pattern painted in order, to compare with its cells.
+        func painted(_ pattern: Pattern, _ width: Int, _ height: Int, _ unit: Int) -> [UInt32] {
+            var cells = [UInt32](repeating: 0xDEAD, count: width * height)
+            for block in Patterns.blocks(pattern, width: width, height: height, unit: unit) {
+                for y in block.y..<(block.y + block.high) {
+                    for x in block.x..<(block.x + block.wide) { cells[y * width + x] = block.colour }
+                }
+            }
+            return cells
+        }
+        let sizes = [(16, 10, 3), (1, 1, 4), (7, 3, 5), (37, 23, 4), (640, 400, 32), (2560, 1440, 16), (2560, 1440, 32)]
+        var same = true, blocks = 0
+        for pattern in Pattern.allCases {
+            for (width, height, unit) in sizes where painted(pattern, width, height, unit) != Patterns.cells(pattern, width: width, height: height, unit: unit) {
+                same = false
+                print("     \(pattern.rawValue) differs at \(width) by \(height)")
+            }
+            blocks += Patterns.blocks(pattern, width: 5120, height: 2880, unit: Patterns.unit(pattern, scale: 2)).count
+        }
+        check(same, "every pattern painted as rectangles is the same, cell for cell, as the pattern itself, at seven sizes up to a whole screen")
+        check(painted(.grid, 5120, 2880, 32) == Patterns.cells(.grid, width: 5120, height: 2880, unit: 32) && painted(.checks, 5120, 2880, 64) == Patterns.cells(.checks, width: 5120, height: 2880, unit: 64), "and so are the grid and the checkerboard on a 5K screen")
+        print("     \(blocks) rectangles paint all nine patterns on a 5K screen")
+
+        let plain: [(Pattern, UInt32)] = [(.black, 0), (.white, 0xFFFFFF), (.red, 0xFF0000), (.green, 0x00FF00), (.blue, 0x0000FF)]
+        check(plain.allSatisfy { pattern, colour in Patterns.cells(pattern, width: 9, height: 5, unit: 4).allSatisfy { $0 == colour } }, "black, white, red, green and blue are that colour and nothing else in every cell")
+
+        let ramp = Patterns.cells(.ramp, width: 160, height: 2, unit: 1)
+        let shades = (0..<16).map { ramp[$0 * 10] }
+        check(shades.first == 0 && shades.last == 0xFFFFFF && shades == (0..<16).map { UInt32($0 * 17) * 0x010101 } && (0..<160).allSatisfy { ramp[$0] == shades[$0 / 10] }, "the grey ramp climbs from black to white in sixteen even steps of equal width")
+        let narrow = Patterns.cells(.ramp, width: 16, height: 1, unit: 1)
+        check(narrow == shades && Set(Patterns.cells(.ramp, width: 100, height: 1, unit: 1)).count == 16, "and has all sixteen at any width, one dot each on a tile")
+
+        let checks = Patterns.cells(.checks, width: 8, height: 6, unit: 2)
+        check(checks[0] == 0xFFFFFF && checks[1] == 0xFFFFFF && checks[2] == 0 && checks[2 * 8] == 0 && checks[2 * 8 + 2] == 0xFFFFFF && checks.filter { $0 != 0 }.count == 24, "the checkerboard starts white, turns every square and is half white")
+
+        func lines(_ cells: [UInt32], _ width: Int, _ height: Int) -> (columns: [Int], rows: [Int]) {
+            // A column that is lit all the way down is a line; so is a row lit all the way across.
+            ((0..<width).filter { x in (0..<height).allSatisfy { cells[$0 * width + x] != 0 } },
+             (0..<height).filter { y in (0..<width).allSatisfy { cells[y * width + $0] != 0 } })
+        }
+        let grid = Patterns.cells(.grid, width: 40, height: 30, unit: 16), found = lines(grid, 40, 30)
+        check(found.columns == [0, 16, 32, 39] && found.rows == [0, 16, 29], "the grid's lines are where they should be, with the last column and row lit")
+        check(grid.filter { $0 != 0 }.count == 4 * 30 + 3 * 40 - 12 && grid.allSatisfy { $0 == 0 || $0 == 0xFFFFFF }, "every line of the grid is one cell thick and nothing else is lit")
+        let tile = lines(Patterns.cells(.grid, width: 16, height: 10, unit: 3), 16, 10)
+        check(tile.columns == [0, 3, 6, 9, 12, 15] && tile.rows == [0, 3, 6, 9], "on a tile of 16 by 10 dots the grid closes exactly")
+
+        let bars = Patterns.cells(.bars, width: 80, height: 1, unit: 1)
+        check((0..<80).allSatisfy { bars[$0] == Patterns.bars[$0 / 10] } && Patterns.bars == [0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0], "the colour bars are white, yellow, cyan, green, magenta, red, blue and black, each as wide as the others")
+        check(Patterns.unit(.grid, scale: 1) == 16 && Patterns.unit(.grid, scale: 2) == 32 && Patterns.unit(.checks, scale: 1) == 32 && Patterns.unit(.checks, scale: 2) == 64, "squares and lines are twice as many pixels apart on a Retina screen, so they look the same size")
+
+        let lights = Patterns.lights(Patterns.cells(.bars, width: 16, height: 10, unit: 1))
+        check(lights.map(\.colour) == Array(Patterns.bars.dropLast()) && lights.allSatisfy { $0.levels.filter { $0 == 255 }.count == 20 && $0.levels.count == 160 }, "a tile of colour bars is seven lights of twenty dots each, and black is no light")
+        let glow = Patterns.lights(narrow)
+        check(glow.count == 1 && glow[0].colour == 0xFFFFFF && glow[0].levels == (0..<16).map { UInt8($0 * 17) } && Patterns.lights(Patterns.cells(.black, width: 4, height: 4, unit: 1)).isEmpty, "a tile of the ramp is one white light turned up step by step")
+
+        check(Patterns.move(for: 49) == .on && Patterns.move(for: 124) == .on && Patterns.move(for: 125) == .on && Patterns.move(for: 123) == .back && Patterns.move(for: 126) == .back && Patterns.move(for: 53) == .end && Patterns.move(for: 0) == nil, "space and the arrows move through the patterns and esc ends the test")
+        var walk: [Pattern] = [.black]
+        while let next = Patterns.after(walk[walk.count - 1], .on), walk.count < 20 { walk.append(next) }
+        check(walk == Pattern.allCases && walk.count == 9 && Patterns.after(.bars, .on) == nil, "moving on shows all nine patterns in order and then ends")
+        check(Patterns.after(.white, .back) == .black && Patterns.after(.black, .back) == .black && Pattern.allCases.allSatisfy { Patterns.after($0, .end) == nil }, "going back stops at the first, and esc ends it from any pattern")
+        check(Pattern.allCases.map(\.name) == ["Black", "White", "Red", "Green", "Blue", "Grey ramp", "Checkerboard", "One-pixel grid", "Colour bars"], "the patterns are named plainly")
+
+        let sharp = Monitor(name: "Studio Display", wide: 5120, high: 2880, scale: 2, hertz: 60, colour: "Display P3", vivid: true)
+        check(sharp.resolution == "5120×2880" && sharp.sharpness == "2×" && sharp.kind == "Retina" && sharp.refresh == "60" && sharp.gamut == "P3" && sharp.headline == "Studio Display · 5120 × 2880", "a Retina display's facts are written as the page shows them")
+        let plainScreen = Monitor(name: "", wide: 2560, high: 1440, scale: 1, hertz: 143.973, colour: "sRGB", vivid: false)
+        check(plainScreen.sharpness == "1×" && plainScreen.kind == "Standard" && plainScreen.refresh == "144" && plainScreen.gamut == "SRGB" && plainScreen.headline == "2560 × 1440" && Monitor(name: "", wide: 1, high: 1, scale: 1, hertz: 59.94, colour: "", vivid: false).refresh == "60" && Monitor(name: "", wide: 1, high: 1, scale: 1, hertz: 0, colour: "", vivid: false).refresh == "--", "a standard display's too, with 143.97 and 59.94 called 144 and 60")
+    }
+
+    // Camera & Mic: the level
+    do {
+        func near(_ one: Double, _ other: Double, within: Double = 0.02) -> Bool { abs(one - other) <= within }
+        check(Levels.decibels(1) == 0 && near(Levels.decibels(0.1), -20) && Levels.decibels(0) == -60 && Levels.decibels(0.000001) == -60 && Levels.decibels(4) == 0, "a full wave is 0 decibels, a tenth of it -20, and nothing is the floor of -60")
+
+        let sine = (0..<4800).map { Float(sin(Double($0) * 2 * .pi * 440 / 48_000)) }
+        let whole = Levels.measure(sine)
+        check(near(whole.loud, -3.01) && near(whole.top, 0), "a full sine wave is 3 decibels under the top, and its largest sample is at the top (\(String(format: "%.2f", whole.loud)))")
+        let square = Levels.measure((0..<1000).map { $0 % 2 == 0 ? Float(0.1) : Float(-0.1) })
+        check(near(square.loud, -20) && near(square.top, -20), "a square wave a tenth of the way up is -20 on both counts")
+        let click = Levels.measure([Float](repeating: 0, count: 999) + [1])
+        check(near(click.loud, -30) && click.top == 0, "one loud sample in a thousand is quiet as a whole and still shows as a peak")
+        check(Levels.measure([Float](repeating: 0, count: 480)).loud == -60 && Levels.measure([Float]()).top == -60, "silence and no samples at all are the floor")
+
+        /// A buffer of sound as a microphone hands it over.
+        func sound(_ samples: [Float], bits: Int, float: Bool, channels: Int = 1, backwards: Bool = false) -> CMSampleBuffer? {
+            var about = AudioStreamBasicDescription(
+                mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: (float ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger) | kAudioFormatFlagIsPacked | (backwards ? kAudioFormatFlagIsBigEndian : 0),
+                mBytesPerPacket: UInt32(bits / 8 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(bits / 8 * channels),
+                mChannelsPerFrame: UInt32(channels), mBitsPerChannel: UInt32(bits), mReserved: 0
+            )
+            var data = Data()
+            for sample in samples {
+                switch (float, bits) {
+                case (true, 32): withUnsafeBytes(of: sample) { data.append(contentsOf: $0) }
+                case (false, 16): withUnsafeBytes(of: Int16((sample * 32767).rounded())) { data.append(contentsOf: $0) }
+                case (false, 32): withUnsafeBytes(of: Int32((Double(sample) * 2_147_483_647).rounded())) { data.append(contentsOf: $0) }
+                default: data.append(contentsOf: [UInt8](repeating: 0, count: bits / 8))
+                }
+            }
+            var format: CMAudioFormatDescription?, block: CMBlockBuffer?, buffer: CMSampleBuffer?
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault, asbd: &about, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                extensions: nil, formatDescriptionOut: &format
+            )
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: data.count, blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil, offsetToData: 0, dataLength: data.count, flags: 0, blockBufferOut: &block
+            )
+            guard let format, let block else { return nil }
+            data.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count) }
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: samples.count / channels,
+                presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &buffer
+            )
+            return buffer
+        }
+        let half = sine.map { $0 / 2 }
+        let floats = sound(half, bits: 32, float: true).flatMap { Levels.measure($0) }
+        let shorts = sound(half, bits: 16, float: false).flatMap { Levels.measure($0) }
+        let longs = sound(half, bits: 32, float: false, channels: 2).flatMap { Levels.measure($0) }
+        check(floats.map { near($0.loud, -9.03) && near($0.top, -6.02) } == true, "a buffer of sound in decimal samples is measured: half a sine wave is 9 decibels down, peaking 6 down")
+        check(shorts.map { near($0.loud, -9.03) && near($0.top, -6.02) } == true && longs.map { near($0.loud, -9.03) && near($0.top, -6.02) } == true, "and so are buffers of 16-bit and 32-bit whole numbers, in one channel or two")
+        check(sound(half, bits: 24, float: false).map { Levels.measure($0) == nil } == true && sound(half, bits: 16, float: false, backwards: true).map { Levels.measure($0) == nil } == true, "a buffer in a form that is not read gives no level instead of a wrong one")
+
+        check(Levels.lit(-60, of: 40) == 0 && Levels.lit(0, of: 40) == 40 && Levels.lit(-30, of: 40) == 20 && Levels.lit(-15, of: 40) == 30 && Levels.lit(-90, of: 40) == 0 && Levels.lit(6, of: 40) == 40 && Levels.lit(-59, of: 40) == 1, "loudness lights dots evenly: none at the floor, half at -30, all at the top")
+
+        var meter = Meter()
+        check(meter.lit(of: 60) == 0 && meter.mark(of: 60) == nil, "a meter that has heard nothing lights nothing and shows no peak")
+        meter.take(loud: -10, top: -6, at: 10)
+        check(meter.lit(of: 60) == 50 && meter.mark(of: 60) == 53, "a loud sound lights the bar at once, with the peak a little ahead of it")
+        meter.take(loud: -60, top: -60, at: 10.5)
+        check(near(meter.level, -30) && meter.lit(of: 60) == 30 && meter.mark(of: 60) == 53, "in the silence after, the bar sinks back smoothly while the peak hangs")
+        meter.take(loud: -60, top: -60, at: 11.1)
+        check(meter.lit(of: 60) == 6 && meter.mark(of: 60) == 53, "the peak is still hanging a little over a second later")
+        meter.take(loud: -60, top: -60, at: 11.4)
+        check(near(meter.peak, -24) && meter.mark(of: 60) == 35 && meter.lit(of: 60) == 0, "then it lets go and falls")
+        meter.take(loud: -60, top: -60, at: 12.4)
+        check(meter.peak == -60 && meter.mark(of: 60) == nil && meter.level == -60, "and comes to rest at the bottom")
+        meter.take(loud: -20, top: -12, at: 12.5)
+        meter.take(loud: -40, top: -30, at: 12.6)
+        check(near(meter.level, -24) && meter.peak == -12 && meter.mark(of: 60) == 47, "a new sound sets a new peak, which a quieter one after it does not move")
+        meter.take(loud: -3, top: 3, at: 12.7)
+        check(meter.level == -3 && meter.peak == 0 && meter.lit(of: 60) == 57 && meter.mark(of: 60) == 59, "nothing reads louder than the top")
+        var steady = Meter()
+        steady.take(loud: -18, top: -30, at: 0)
+        check(steady.peak == -18, "the peak is never shown under the bar")
+
+        check(Levels.verdict(-60) == "SAY SOMETHING" && Levels.verdict(-40) == "QUIET" && Levels.verdict(-12) == "GOOD LEVEL" && Levels.verdict(-1) == "TOO LOUD" && Levels.verdict(0) == "TOO LOUD", "the display puts the level in a word or two")
+    }
 }
