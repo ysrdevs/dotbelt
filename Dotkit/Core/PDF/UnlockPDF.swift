@@ -19,7 +19,10 @@ struct UnlockPDF: EachFileTool {
         let password = job.settings["password"]
         let locked = PDFDocument(url: input)?.isLocked == true
         if locked, password.isEmpty { throw Problem("Type the password for \(input.lastPathComponent) to unlock it.") }
-        let document = try PDFFile.open(input, password: password)
+        // Add Password joins each letter to its accent before it locks, as keyboards do. A password
+        // pasted in with them apart is tried that way first.
+        let joined = password.precomposedStringWithCanonicalMapping
+        let document = try (try? PDFFile.open(input, password: joined)) ?? PDFFile.open(input, password: password)
         let place = job.place(like: input)
         guard locked else {
             try FileManager.default.copyItem(at: input, to: place)

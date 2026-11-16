@@ -717,8 +717,8 @@ private func checkProtectPDF() {
 
     let empty = watched(ProtectPDF(), [plain])
     check(empty.made?.first?.failed == true && empty.made?.first?.note == "Type a password first." && listing(empty.folder).isEmpty, "no password is refused: \(empty.made?.first?.note ?? "")")
-    let odd = watched(ProtectPDF(), [plain], ["password": "pässword"])
-    check(odd.made?.first?.failed == true && odd.made?.first?.note.contains("cannot hold \"ä\"") == true && listing(odd.folder).isEmpty, "a password PDF cannot hold is refused, not saved unlocked: \(odd.made?.first?.note ?? "")")
+    let odd = go(ProtectPDF(), [plain], ["password": "pässword"]).first?.file
+    check(odd.flatMap { PDFDocument(url: $0) }?.isLocked == true && words(odd, password: "pässword") == ["Page 1", "Page 2", "Page 3"], "a password with an accent in it works")
     let long = String(repeating: "abcdefghij", count: 5)
     let lengthy = go(ProtectPDF(), [plain], ["password": long]).first?.file.flatMap { PDFDocument(url: $0) }
     check(lengthy?.isLocked == true && lengthy?.unlock(withPassword: long) == true, "a password of 50 characters works")
