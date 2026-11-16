@@ -50,5 +50,7 @@ enum ScreensShelf {
             id: "login-items", name: "Login Items", summary: "See everything that starts by itself on this Mac.",
             group: .mac, symbol: "power", words: ["startup", "launch", "agents", "daemons", "background", "boot", "autostart"]
         )),
+        ScreenTool(info: ToolInfo(id: "large-files", name: "Large Files", summary: "See what takes up the most room in a folder.", group: .files, symbol: "align.horizontal.left.fill", words: ["space", "storage", "disk", "size", "biggest", "full", "clean", "usage"])),
+        ScreenTool(info: ToolInfo(id: "text-to-speech", name: "Text to Speech", summary: "Hear text read aloud, or save it as a sound file.", group: .text, symbol: "person.wave.2.fill", words: ["speak", "say", "voice", "read aloud", "narrate", "audio", "tts", "m4a", "aiff"])),
     ]
 }

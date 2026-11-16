@@ -9,6 +9,7 @@ func checkFiles() {
     checkZip()
     checkUnzip()
     checkChecksum()
+    checkLockFolder()
 }
 
 private func checkZip() {
@@ -506,4 +507,215 @@ private func footprint() -> Int64 {
         $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
     }
     return result == KERN_SUCCESS ? Int64(info.phys_footprint) : 0
+}
+
+// MARK: Lock Folder
+//
+// Everything below is Lock Folder's own, helpers included, so that it stands apart from the checks above.
+
+private func checkLockFolder() {
+    section("Lock Folder")
+    let tool = LockFolder(), files = FileManager.default
+    lockCloseLeftovers()
+
+    // A folder as people keep one: files at several depths, a name with accents, a hidden file, an
+    // empty folder, a link, and something that will not squeeze. Then things for the failures.
+    let home = Fixture.folder.appendingPathComponent("lock", isDirectory: true)
+    let papers = home.appendingPathComponent("Papers", isDirectory: true)
+    Fixture.text("lock/Papers/letter.txt", "dear all\n")
+    Fixture.text("lock/Papers/sub/deep/notes.txt", "notes\n")
+    Fixture.text("lock/Papers/naïve 日本.txt", "accents\n")
+    Fixture.text("lock/Papers/.hidden", "kept as well\n")
+    try? files.createDirectory(at: papers.appendingPathComponent("empty"), withIntermediateDirectories: true)
+    try? files.createSymbolicLink(atPath: papers.appendingPathComponent("link").path, withDestinationPath: "letter.txt")
+    try? lockNoise(300_000).write(to: papers.appendingPathComponent("scan.bin"))
+    let lone = Fixture.text("lock/elsewhere/passport.txt", "number 12345\n"), twin = Fixture.text("lock/other/Passport.txt", "another\n")
+    let hollow = home.appendingPathComponent("Hollow", isDirectory: true)
+    try? files.createDirectory(at: hollow, withIntermediateDirectories: true)
+    let secret = Fixture.text("lock/Shut/inner/secret.txt", "no entry\n"), shut = home.appendingPathComponent("Shut", isDirectory: true)
+    Fixture.text("lock/Shut/open.txt", "fine\n")
+    let before = lockTree(home)
+
+    // One folder.
+    let single = run(tool, [papers], ["password": "open sesame"]).first
+    if let image = single?.file, single?.failed == false {
+        print("     \(image.lastPathComponent), \(single?.note ?? ""), \(Bytes.text(image.bytes))")
+        check(image.lastPathComponent == "Papers.dmg" && single?.note == "9 items, locked", "Lock Folder names the image after the folder, and says how much went in")
+        let right = lockInfo(image, "open sesame"), wrong = lockInfo(image, "open sesam")
+        check(right.status == 0 && right.printed.contains("Encryption: AES-256") && right.printed.contains("Format: UDZO"),
+              "hdiutil reads it with the right password, and says it is scrambled with AES-256")
+        print("     the wrong password: \(wrong.complaint.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last ?? "")")
+        check(wrong.status != 0 && wrong.complaint.contains("Authentication error"), "and refuses it with the wrong one")
+        check(lockInfo(image, "").status != 0, "and with none at all")
+        let data = (try? Data(contentsOf: image)) ?? Data()
+        check(data.count > 300_000 && data.range(of: lockNoise(300_000).prefix(48)) == nil && data.range(of: Data("dear all".utf8)) == nil,
+              "nothing of the files can be read in the image as it lies on the disk")
+        lockOpened(image, "open sesame") { disk in
+            let inside = lockTree(disk)
+            print("     inside: \(inside.keys.sorted().joined(separator: "  "))")
+            check(inside == lockTree(papers) && inside.count == 9, "opened, every file inside is the same byte for byte: hidden ones, the link and the empty folder too")
+            check((try? Data("new".utf8).write(to: disk.appendingPathComponent("new.txt"))) == nil, "and it was opened read-only")
+        }
+    } else {
+        print("     \(single?.note ?? "no result")")
+        check(false, "Lock Folder locks a folder")
+    }
+
+    // Things from two folders, one of them given twice. Each lands at the top of the image.
+    let several = run(tool, [papers, lone, papers], ["password": "open sesame"]).first
+    if let image = several?.file, several?.failed == false {
+        check(image.lastPathComponent == "Papers.dmg" && several?.note == "11 items, locked", "several things make one image, named after the first of them")
+        lockOpened(image, "open sesame") { disk in
+            var expected = Dictionary(uniqueKeysWithValues: lockTree(papers).map { ("Papers/" + $0.key, $0.value) })
+            expected["Papers"] = Data("a folder".utf8)
+            expected["passport.txt"] = Data("number 12345\n".utf8)
+            check(lockTree(disk) == expected, "a folder and a file from elsewhere are both inside whole, and nothing went in twice")
+        }
+    } else {
+        print("     \(several?.note ?? "no result")")
+        check(false, "Lock Folder locks several things")
+    }
+
+    // One file, and a password with accents. Pasted, an accented letter can be a plain letter and
+    // its accent; typed, it is one character. The image has to open with the typed kind.
+    let typed = "pässwörd ñ 日本", pasted = typed.decomposedStringWithCanonicalMapping
+    let accented = run(tool, [lone], ["password": pasted]).first
+    if let image = accented?.file, accented?.failed == false {
+        check(image.lastPathComponent == "passport.dmg" && accented?.note == "1 item, locked", "one file alone is locked under its own name")
+        print("     \(typed.utf8.count) bytes as typed, \(pasted.utf8.count) as pasted; hdiutil takes the pasted bytes: \(lockInfo(image, pasted).status == 0 ? "yes" : "no")")
+        check(typed.utf8.count != pasted.utf8.count && lockInfo(image, typed).status == 0,
+              "a password with accents works: given with letters and accents apart, the image opens with it as a keyboard types it")
+        check(lockInfo(image, "passwoerd n 日本").status != 0, "and not with the accents left off")
+        lockOpened(image, typed) { disk in
+            check(lockTree(disk) == ["passport.txt": Data("number 12345\n".utf8)], "the file inside is the same byte for byte")
+        }
+    } else {
+        print("     \(accented?.note ?? "no result")")
+        check(false, "Lock Folder takes a password with accents")
+    }
+
+    // Failures. Each is refused before any image is begun.
+    let none = run(tool, [papers], ["password": ""]).first
+    check(none?.failed == true && none?.file == nil && none?.note == "Type a password to lock these with.", "an empty password is refused in plain words")
+    check(run(tool, [papers], ["password": "two\nlines"]).first?.note == "A password cannot have a line break or a tab in it.", "so is one with a line break in it")
+    let gone = run(tool, [home.appendingPathComponent("not-there"), papers], ["password": "x"]).first
+    check(gone?.failed == true && gone?.note == "not-there is no longer there.", "a folder that has gone is named")
+    let twins = run(tool, [lone, twin], ["password": "x"]).first
+    check(twins?.failed == true && twins?.note.contains("Two of these are called Passport.txt") == true, "two things with one name are refused, since one would bury the other")
+    check(run(tool, [hollow], ["password": "x"]).first?.note == "Hollow is empty, so there is nothing to lock.", "an empty folder alone is refused")
+    // hdiutil would ask for an administrator's password here, or leave the file out without a word.
+    try? files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: secret.path)
+    let barred = run(tool, [shut], ["password": "x"]).first
+    try? files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path)
+    print("     a file that may not be read: \(barred?.note ?? "")")
+    check(barred?.failed == true && barred?.note.hasPrefix("secret.txt may not be read, so nothing was locked.") == true, "a file that may not be read stops the lot, and is named")
+    try? files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: secret.deletingLastPathComponent().path)
+    let closed = run(tool, [papers, shut], ["password": "x"]).first
+    try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: secret.deletingLastPathComponent().path)
+    check(closed?.failed == true && closed?.note.hasPrefix("inner may not be read") == true, "so does a folder that may not be opened")
+    check(lockEmptyOutput(last: 7), "none of these leaves an image behind")
+    check(lockTree(home) == before, "the originals are unchanged, with nothing added beside them")
+
+    // Stopping part of the way through 192 MB.
+    let heavy = home.appendingPathComponent("Heavy", isDirectory: true)
+    try? files.createDirectory(at: heavy, withIntermediateDirectories: true)
+    for index in 1...3 { try? lockNoise(64_000_000).write(to: heavy.appendingPathComponent("part \(index).bin")) }
+    let folder = scratch.appendingPathComponent("out/stopped-lock-folder", isDirectory: true)
+    try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+    var asked = 0
+    let job = Job(inputs: [heavy], settings: Settings(for: tool.options, ["password": "open sesame"]), folder: folder, stopped: {
+        asked += 1
+        return asked > 60
+    })
+    var halted = false
+    do { _ = try tool.run(job) } catch { halted = error is Stopped }
+    check(halted && (try? files.contentsOfDirectory(atPath: folder.path)) == [], "stopped part of the way, it leaves no half-made image")
+    try? files.removeItem(at: heavy)
+    check(lockOpenImages().isEmpty, "and no image is left open: every one looked into was closed again")
+}
+
+private let lockQuiet = Job(inputs: [], settings: Settings(), folder: scratch)
+
+/// What hdiutil says about an image when it is given a password.
+private func lockInfo(_ image: URL, _ password: String) -> (status: Int32, printed: String, complaint: String) {
+    (try? LockFolder.hdiutil(["imageinfo", "-stdinpass", image.path], password: password, job: lockQuiet)) ?? (-1, "", "hdiutil did not start")
+}
+
+private var lockOpenings = 0
+
+/// Opens an image read-only at a folder inside scratch, where the Finder does not show it, hands
+/// that folder to `look`, and closes the image again whatever `look` found.
+private func lockOpened(_ image: URL, _ password: String, _ look: (URL) -> Void) {
+    lockOpenings += 1
+    let point = scratch.appendingPathComponent("lock-opened/\(lockOpenings)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: point, withIntermediateDirectories: true)
+    let attached = try? LockFolder.hdiutil(
+        ["attach", "-stdinpass", "-readonly", "-nobrowse", "-mountpoint", point.path, image.path], password: password, job: lockQuiet
+    )
+    guard attached?.status == 0 else {
+        print("     \(attached?.complaint ?? "hdiutil did not start")")
+        check(false, "\(image.lastPathComponent) opens with its password")
+        return
+    }
+    defer { lockClose(point.path) }
+    look(point)
+}
+
+/// Closes an image by the folder it is open at. Asked again more firmly if the first time fails.
+private func lockClose(_ point: String) {
+    for more in [[], ["-force"]] {
+        if (try? LockFolder.hdiutil(["detach", point] + more, password: "", job: lockQuiet))?.status == 0 { return }
+    }
+}
+
+/// The folders inside scratch that images are open at now.
+private func lockOpenImages() -> [String] {
+    let info = (try? LockFolder.hdiutil(["info"], password: "", job: lockQuiet))?.printed ?? ""
+    return info.split(separator: "\n").compactMap { line in
+        let parts = line.split(separator: "\t").map(String.init)
+        guard let last = parts.last, parts.count > 1, last.hasPrefix(scratch.path + "/") else { return nil }
+        return last
+    }
+}
+
+/// Closes any image an earlier run of these checks left open, if it was cut short.
+private func lockCloseLeftovers() {
+    for point in lockOpenImages() { lockClose(point) }
+}
+
+/// Everything under a folder by its path from there: a file's contents, and for a folder or a link
+/// a word saying which.
+private func lockTree(_ folder: URL) -> [String: Data] {
+    var found: [String: Data] = [:]
+    guard let walker = FileManager.default.enumerator(atPath: folder.path) else { return found }
+    while let path = walker.nextObject() as? String {
+        let url = folder.appendingPathComponent(path)
+        switch (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType {
+        case .typeDirectory: found[path] = Data("a folder".utf8)
+        case .typeSymbolicLink: found[path] = Data("a link to \((try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? "?")".utf8)
+        default: found[path] = (try? Data(contentsOf: url)) ?? Data("unreadable".utf8)
+        }
+    }
+    return found
+}
+
+/// Whether the last few runs of Lock Folder left their output folders empty.
+private func lockEmptyOutput(last count: Int) -> Bool {
+    let out = scratch.appendingPathComponent("out"), start = "lock-folder-"
+    let folders = ((try? FileManager.default.contentsOfDirectory(atPath: out.path)) ?? []).filter { $0.hasPrefix(start) }
+        .sorted { (Int($0.dropFirst(start.count)) ?? 0) < (Int($1.dropFirst(start.count)) ?? 0) }
+    return folders.count >= count && folders.suffix(count).allSatisfy { (try? FileManager.default.contentsOfDirectory(atPath: out.appendingPathComponent($0).path)) == [] }
+}
+
+/// Bytes that will not squeeze down, the same every time.
+private func lockNoise(_ count: Int) -> Data {
+    var seed: UInt64 = 0xD1B54A32D192ED03
+    var words = [UInt64](repeating: 0, count: (count + 7) / 8)
+    for index in words.indices {
+        seed ^= seed << 13
+        seed ^= seed >> 7
+        seed ^= seed << 17
+        words[index] = seed
+    }
+    return words.withUnsafeBytes { Data($0.prefix(count)) }
 }

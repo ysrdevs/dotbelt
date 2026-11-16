@@ -6,6 +6,7 @@ enum FilesShelf {
     static let tools: [Tool] = [
         Zip(),
         Unzip(),
+        LockFolder(),
         Checksum(),
     ]
 }

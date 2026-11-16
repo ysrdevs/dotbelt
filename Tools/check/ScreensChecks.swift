@@ -418,4 +418,289 @@ func checkHardware() {
 
         check(Levels.verdict(-60) == "SAY SOMETHING" && Levels.verdict(-40) == "QUIET" && Levels.verdict(-12) == "GOOD LEVEL" && Levels.verdict(-1) == "TOO LOUD" && Levels.verdict(0) == "TOO LOUD", "the display puts the level in a word or two")
     }
+    checkLargeFiles()
+    checkSpeak()
+}
+
+// MARK: Large Files
+
+private func checkLargeFiles() {
+    section("Large Files")
+    let files = FileManager.default
+    // Nothing here ever reaches the real Trash. Before anything else, binning is pointed at a
+    // folder inside scratch, and it is left pointing there.
+    let bin = scratch.appendingPathComponent("large/Binned", isDirectory: true)
+    var binned: [URL] = []
+    LargeFiles.bin = { url in
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let place = bin.appendingPathComponent("\(binned.count + 1) \(url.lastPathComponent)")
+        try files.moveItem(at: url, to: place)
+        binned.append(place)
+        return place
+    }
+    let home = scratch.appendingPathComponent("large/Home", isDirectory: true)
+    @discardableResult func put(_ path: String, _ count: Int, in folder: URL = home) -> URL {
+        let url = folder.appendingPathComponent(path)
+        try? files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(repeating: 7, count: count).write(to: url)
+        return url
+    }
+    /// The room a file takes on the disk, as the system itself counts it.
+    func room(_ url: URL) -> Int64 {
+        var status = stat()
+        return lstat(url.path, &status) == 0 ? Int64(status.st_blocks) * 512 : 0
+    }
+
+    // A folder with a little of everything that makes sizes hard to add up.
+    let holiday = put("Films/holiday.mov", 3_000_000), clip = put("Films/clip.mov", 1_000_000)
+    try? files.createDirectory(at: home.appendingPathComponent("Backups"), withIntermediateDirectories: true)
+    let again = home.appendingPathComponent("Backups/holiday.mov")
+    try? files.linkItem(at: holiday, to: again)
+    put("Notes/a.txt", 10)
+    put("Notes/deep/deeper/b.txt", 5000)
+    let hidden = put("Notes/.hidden.bin", 200_000)
+    let program = put("Tool.app/Contents/MacOS/tool", 500_000), parts = put("Tool.app/Contents/Resources/parts.dat", 700_000)
+    let photo = put("Summer.photoslibrary/originals/1.jpg", 400_000)
+    let disk = put("disk.img", 2_000_000)
+    let sparse = home.appendingPathComponent("sparse.bin")
+    files.createFile(atPath: sparse.path, contents: nil)
+    if let handle = try? FileHandle(forWritingTo: sparse) {
+        try? handle.truncate(atOffset: 50 << 20)
+        try? handle.close()
+    }
+    put("empty.txt", 0)
+    try? files.createDirectory(at: home.appendingPathComponent("Empty"), withIntermediateDirectories: true)
+    let outside = scratch.appendingPathComponent("large/Outside", isDirectory: true)
+    put("elsewhere.bin", 2_500_000, in: outside)
+    try? files.createSymbolicLink(at: home.appendingPathComponent("Elsewhere"), withDestinationURL: outside)
+    let shut = home.appendingPathComponent("Private", isDirectory: true)
+    put("Private/secret.bin", 600_000)
+    try? files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: shut.path)
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path) }
+
+    var told: [Double] = []
+    guard let found = try? LargeFiles.find(in: home, progress: { fraction, _ in told.append(fraction) }) else {
+        check(false, "Large Files measures a folder")
+        return
+    }
+    for item in found.items { print("     \(item.url.lastPathComponent): \(Bytes.text(item.bytes)), \(item.kind), \(item.files) \(item.files == 1 ? "file" : "files")") }
+    let names = found.items.map(\.url.lastPathComponent)
+    func item(_ name: String) -> LargeFiles.Item? { found.items.first { $0.url.lastPathComponent == name } }
+
+    let each = [holiday, clip, hidden, program, parts, photo, disk, sparse, home.appendingPathComponent("Notes/a.txt"), home.appendingPathComponent("Notes/deep/deeper/b.txt"),
+                home.appendingPathComponent("empty.txt"), home.appendingPathComponent("Elsewhere")]
+    let expected = each.reduce(Int64(0)) { $0 + room($1) }
+    print("     total \(Bytes.text(found.total)) in \(found.files) files, \(found.skipped) skipped; added up one file at a time: \(Bytes.text(expected))")
+    check(found.total == expected && found.files == each.count, "the total is the room taken on the disk by every file, each counted once")
+    check(Array(names.prefix(6)) == ["Backups", "disk.img", "Tool.app", "Films", "Summer.photoslibrary", "Notes"] && found.items.dropFirst(6).allSatisfy { $0.bytes <= 4096 },
+          "what is in the folder comes biggest first")
+    check(item("Backups")?.bytes == room(holiday) && item("Films")?.bytes == room(clip) && item("Films")?.files == 1,
+          "a file with two names (a hard link) is counted once, under the first of them")
+    check(item("Tool.app")?.kind == .package && item("Tool.app")?.bytes == room(program) + room(parts) && item("Tool.app")?.files == 2 && item("Summer.photoslibrary")?.kind == .package,
+          "an app and a photo library are each one item, with everything inside added up")
+    check(item("sparse.bin").map { $0.bytes < 1 << 20 } == true && sparse.bytes == 50 << 20, "sizes are as on the disk: a file 50 MB long with nothing written to it takes next to none")
+    check(item("Elsewhere")?.kind == .file && item("Elsewhere").map { $0.bytes < 8192 } == true && found.total < 9_000_000, "a link is not followed: the 2.5 MB it leads to is not counted")
+    check(found.skipped == 1 && item("Private")?.bytes == 0 && item("Private")?.kind == .folder, "a folder that may not be opened is skipped and counted as skipped")
+    check(item("Notes")?.bytes == room(hidden) + 4096 + 8192 && item("Notes")?.files == 3 && item("Empty")?.files == 0, "hidden files count, at any depth")
+
+    let largest = found.largest.map { String($0.url.path.dropFirst(home.path.count + 1)) }
+    print("     largest: \(largest.joined(separator: "  "))")
+    check(Array(largest.prefix(6)) == ["Backups/holiday.mov", "disk.img", "Tool.app", "Films/clip.mov", "Summer.photoslibrary", "Notes/.hidden.bin"],
+          "the biggest files anywhere inside come biggest first, a package among them as one")
+    check(!largest.contains { $0.hasPrefix("Tool.app/") || $0.hasPrefix("Summer.photoslibrary/") || $0 == "Films/holiday.mov" || $0.hasPrefix("Private/") } && found.largest.allSatisfy { $0.kind != .folder },
+          "nothing inside a package is listed by itself, nor the second name of a file, nor a folder")
+    check(told.last == 1 && told == told.sorted(), "it says how far along it is, ending at the end")
+    let twice = (0..<3).compactMap { _ in try? LargeFiles.find(in: home) }
+    check(twice.count == 3 && twice.allSatisfy { $0.items == found.items && $0.largest == found.largest && $0.total == found.total }, "measured again, the answer is the same")
+
+    // Failures and stopping.
+    var halted = false
+    do { _ = try LargeFiles.find(in: home, stopped: { true }) } catch { halted = error is Stopped }
+    check(halted, "it can be stopped")
+    func refusal(_ url: URL) -> String {
+        do { _ = try LargeFiles.find(in: url); return "" } catch { return error.localizedDescription }
+    }
+    check(refusal(disk) == "disk.img is not a folder." && refusal(home.appendingPathComponent("Nowhere")) == "Nowhere is no longer there." && refusal(shut) == "Private could not be opened.",
+          "a file, a folder that is not there and one that may not be opened are refused in plain words")
+
+    // Taking something away, as the screen does after moving it to the Trash.
+    if let big = item("disk.img"), let deep = found.largest.first(where: { $0.url.path == hidden.path }) {
+        let less = found.without(big).without(deep)
+        check(less.total == found.total - big.bytes - deep.bytes && less.files == found.files - 2 && !less.items.contains(big) && !less.largest.contains(big) && !less.largest.contains(deep),
+              "taken away, a file leaves both lists and the total")
+        check(less.items.first { $0.url.lastPathComponent == "Notes" }?.bytes == 4096 + 8192 && less.items.map(\.bytes) == less.items.map(\.bytes).sorted(by: >),
+              "and the folder it was in is that much lighter, with the list still biggest first")
+        let gone = found.without(item("Tool.app")!)
+        check(gone.total == found.total - room(program) - room(parts) && gone.files == found.files - 2 && !gone.largest.contains { $0.url.lastPathComponent == "Tool.app" }, "a package is taken away with all that was in it")
+    } else {
+        check(false, "the files to take away were found")
+    }
+
+    // Binning, through the stand-in set at the top: a file, a file deep inside, and a whole folder.
+    let first = put("to bin 1.txt", 12), second = put("Notes/to bin 2.txt", 5000)
+    put("Old/a.bin", 20_000)
+    put("Old/sub/b.bin", 30_000)
+    if let before = try? LargeFiles.find(in: home), let one = before.items.first(where: { $0.url.path == first.path }),
+       let two = before.largest.first(where: { $0.url.path == second.path }), let old = before.items.first(where: { $0.url.lastPathComponent == "Old" }) {
+        var kept = before, refused = ""
+        do {
+            for item in [one, two, old] { kept = try LargeFiles.remove(item, from: kept) }
+        } catch {
+            refused = error.localizedDescription
+        }
+        print("     binned: \(binned.map { String($0.path.dropFirst(scratch.path.count + 1)) }.joined(separator: "  ")) \(refused)")
+        check(refused.isEmpty && binned.count == 3 && ![first, second, old.url].contains { files.fileExists(atPath: $0.path) },
+              "a file, a file deep inside and a whole folder are binned, and are gone from the folder")
+        check(binned.count == 3 && (try? Data(contentsOf: binned[0])) == Data(repeating: 7, count: 12) && (try? Data(contentsOf: binned[1]))?.count == 5000
+            && (try? Data(contentsOf: binned[2].appendingPathComponent("sub/b.bin")))?.count == 30_000 && binned.allSatisfy { $0.path.hasPrefix(bin.path + "/") },
+            "each went through the one place all binning goes, and is whole where it landed")
+        let after = try? LargeFiles.find(in: home)
+        check(after?.total == kept.total && after?.files == kept.files && after?.items == kept.items && after?.largest == kept.largest,
+              "the lists kept on screen after that match a fresh look at the folder")
+        var again = kept
+        do { again = try LargeFiles.remove(one, from: kept) } catch { refused = error.localizedDescription }
+        check(refused == "to bin 1.txt could not be moved to the Trash." && again.total == kept.total && again.items == kept.items,
+              "what is no longer there cannot be binned: that is said, and the lists are left as they were")
+    } else {
+        check(false, "the things to bin were found")
+    }
+
+    // Speed: 50,000 small files in 500 folders, three deep.
+    let many = scratch.appendingPathComponent("large/Many", isDirectory: true)
+    let made = Date()
+    DispatchQueue.concurrentPerform(iterations: 500) { index in
+        let folder = many.appendingPathComponent("part \(index % 10)/group \(index % 50)/folder \(index)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for file in 0..<100 {
+            FileManager.default.createFile(atPath: folder.path + "/file \(file).dat", contents: Data(repeating: UInt8(file), count: 200 + (index * 7 + file * 13) % 9000))
+        }
+    }
+    let making = Date().timeIntervalSince(made)
+    var times: [Double] = [], result: LargeFiles.Found?
+    for _ in 0..<5 {
+        let began = Date()
+        result = try? LargeFiles.find(in: many)
+        times.append(Date().timeIntervalSince(began))
+    }
+    let began = Date()
+    var plain: Int64 = 0, count = 0
+    if let walker = files.enumerator(atPath: many.path) {
+        while let path = walker.nextObject() as? String {
+            var status = stat()
+            guard lstat(many.path + "/" + path, &status) == 0, status.st_mode & S_IFMT != S_IFDIR else { continue }
+            plain += Int64(status.st_blocks) * 512
+            count += 1
+        }
+    }
+    let walking = Date().timeIntervalSince(began)
+    print(String(format: "     50,000 files made in %.1f s. Measured in %.3f s the first time, %.3f s at best; a plain walk asking for each file takes %.3f s", making, times[0], times.min() ?? 0, walking))
+    check(result?.files == 50_000 && count == 50_000 && result?.total == plain && result?.items.count == 10 && result?.largest.count == LargeFiles.most, "50,000 small files are all counted, and add up to what a plain walk finds")
+    check((times.max() ?? 9) < 1 && (times.min() ?? 9) < walking, "it is quick on a big tree: under a second, and quicker than asking for each file in turn")
+    check(LargeFiles.grouped(50_000) == "50,000" && LargeFiles.grouped(999) == "999" && LargeFiles.grouped(1_234_567) == "1,234,567", "numbers are written with commas between the thousands")
+}
+
+// MARK: Text to Speech
+
+import AVFoundation
+
+private func checkSpeak() {
+    section("Text to Speech")
+    let files = FileManager.default
+    let folder = scratch.appendingPathComponent("speech", isDirectory: true)
+    /// The loudest moment in a sound file, from 0 to 1, and how much of it is louder than a murmur.
+    func loudness(_ url: URL) -> (peak: Float, share: Double) {
+        guard let file = try? AVAudioFile(forReading: url), let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil
+        else { return (0, 0) }
+        let samples = Speak.samples(buffer).map { abs($0) }
+        return (samples.max() ?? 0, Double(samples.filter { $0 > 0.02 }.count) / Double(max(samples.count, 1)))
+    }
+
+    // The voices.
+    let voices = Speak.voices(), languages = Speak.languages()
+    print("     \(voices.count) voices in \(languages.count) languages; the usual one is \(Speak.usual()?.title ?? "none") (\(Speak.usual()?.language ?? ""))")
+    guard let voice = Speak.usual() else {
+        check(false, "this Mac has a voice to speak with")
+        return
+    }
+    check(!voices.isEmpty && voices.allSatisfy { !$0.id.isEmpty && !$0.name.isEmpty && !$0.language.isEmpty } && Set(voices.map(\.id)).count == voices.count && voices.contains(voice),
+          "every installed voice has a name and a language, and the usual one is among them")
+    check(languages.flatMap(\.voices).count == voices.count && languages.allSatisfy { group in !group.name.isEmpty && group.voices.allSatisfy { $0.language == group.id } }
+        && languages.map(\.name) == languages.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+        "the voices are grouped by language, each voice once, the languages in the order of the alphabet")
+    check(languages.first { $0.id == voice.language }?.voices.first == voice && languages.allSatisfy { $0.voices.first == Speak.usual(for: $0.id) },
+          "in each language the voice macOS itself would use comes first")
+
+    // Saving without playing.
+    let short = "Hello there.", long = "Hello there. This is a much longer thing to say, with three sentences in it. It should take several times as long to play."
+    let brief = try? Speak.save(short, voice: voice.id, into: folder), full = try? Speak.save(long, voice: voice.id, into: folder)
+    if let brief, let full {
+        let quiet = loudness(brief.file), loud = loudness(full.file)
+        print(String(format: "     %@: %.2f s, %@, loudest %.2f, %.0f%% of it sound. %@: %.2f s, %@, loudest %.2f", brief.file.lastPathComponent, brief.seconds, Bytes.text(brief.file.bytes),
+                     quiet.peak, quiet.share * 100, full.file.lastPathComponent, full.seconds, Bytes.text(full.file.bytes), loud.peak))
+        check(brief.file.lastPathComponent == "Hello there.m4a" && full.file.lastPathComponent == "Hello there. This is a much longer thing.m4a" && brief.file.deletingLastPathComponent().path == folder.path,
+              "speech is saved in the folder given, named after its first words")
+        check(quiet.peak > 0.2 && quiet.share > 0.3 && loud.peak > 0.2 && loud.share > 0.3, "a saved file is not silent: read back, most of it is sound")
+        check(full.seconds > brief.seconds * 4 && abs(playingTime(full.file) - full.seconds) < 0.15 && abs(playingTime(brief.file) - brief.seconds) < 0.15 && hasSound(full.file),
+              "its playing time grows with the text, and is the time the file really plays")
+        let again = try? Speak.save(short, voice: voice.id, into: folder)
+        check(again?.file.lastPathComponent == "Hello there 2.m4a" && files.fileExists(atPath: brief.file.path), "saving the same words again makes a second file and leaves the first")
+
+        // AIFF, and the speeds.
+        let plain = try? Speak.save(long, voice: voice.id, kind: .aiff, into: folder)
+        let kind = plain.flatMap { try? AVAudioFile(forReading: $0.file) }?.fileFormat.settings[AVFormatIDKey] as? UInt32
+        check(plain?.file.pathExtension == "aiff" && kind == kAudioFormatLinearPCM && abs((plain?.seconds ?? 0) - full.seconds) < 0.05 && (plain?.file.bytes ?? 0) > full.file.bytes * 2
+            && plain.map { loudness($0.file).peak > 0.2 } == true, "AIFF holds the same speech, unsqueezed")
+        let slow = try? Speak.save(long, voice: voice.id, speed: 0.5, into: folder), fast = try? Speak.save(long, voice: voice.id, speed: 2, into: folder)
+        print(String(format: "     at half speed %.2f s, at the usual speed %.2f s, at double speed %.2f s", slow?.seconds ?? 0, full.seconds, fast?.seconds ?? 0))
+        check((slow?.seconds ?? 0) > full.seconds * 1.4 && (fast?.seconds ?? 99) < full.seconds * 0.7 && fast.map { loudness($0.file).peak > 0.2 } == true, "slower speech plays longer and faster speech shorter")
+        check(Speak.rate(for: 1) == 0.5 && Speak.rate(for: 0.5) == 0 && abs(Speak.rate(for: 2) - 2.0 / 3) < 0.001 && Speak.rate(for: 9) == Speak.rate(for: 2), "speeds are turned into what macOS calls them, and kept within what is offered")
+
+        // Another voice says it differently.
+        if let other = voices.first(where: { $0.language == voice.language && $0.id != voice.id && !$0.novelty }) {
+            let said = try? Speak.save(long, voice: other.id, into: folder)
+            print(String(format: "     %@ takes %.2f s over it", other.title, said?.seconds ?? 0))
+            check(said != nil && said.map { loudness($0.file).peak > 0.1 } == true && said.flatMap { try? Data(contentsOf: $0.file) } != (try? Data(contentsOf: full.file)), "another voice of the same language makes a different file")
+        }
+
+        // The shape of the sound, for drawing it.
+        let shape = try? Speak.shape(long, voice: voice.id)
+        let bars = shape?.bars(48) ?? []
+        check(shape.map { abs($0.seconds - full.seconds) < 0.05 && $0.levels.count > 100 && ($0.levels.max() ?? 0) > 0.05 } == true && bars.count == 48 && bars.max() == 1
+            && (bars.min() ?? 1) < 0.5 && bars.allSatisfy { (0...1).contains($0) },
+            "the loudness of the speech from start to end is worked out without playing it, as long as the saved file")
+        let fewer = Speak.Shape(levels: [0.2, 0.4, 0.1, 0.1], seconds: 1).bars(2)
+        check(Speak.Shape().bars(10) == Array(repeating: 0, count: 10) && Speak.Shape(levels: [0.5, 0.25], seconds: 1).bars(4) == [1, 1, 0.5, 0.5]
+            && fewer.count == 2 && fewer[0] == 1 && abs(fewer[1] - 1.0 / 3) < 0.001, "and is spread over as many bars as there is room for, the loudest at full height")
+    } else {
+        check(false, "speech is saved as a sound file")
+    }
+
+    // A long text is spoken to the end. macOS makes it in stretches, with a pause between them
+    // that looks like the end.
+    let sentence = "The quick brown fox jumps over the lazy dog. "
+    let one = try? Speak.shape(sentence, voice: voice.id), thirty = try? Speak.shape(String(repeating: sentence, count: 30), voice: voice.id)
+    print(String(format: "     one sentence %.2f s, thirty of them %.2f s", one?.seconds ?? 0, thirty?.seconds ?? 0))
+    check((thirty?.seconds ?? 0) > (one?.seconds ?? 99) * 25, "a long text is spoken to its end, not to its first pause")
+
+    // Failures and stopping.
+    func refusal(_ text: String, _ id: String) -> String {
+        do { _ = try Speak.save(text, voice: id, into: folder); return "" } catch { return error.localizedDescription }
+    }
+    let before = (try? files.contentsOfDirectory(atPath: folder.path))?.count
+    check(refusal("  \n ", voice.id) == "Type something to say first." && refusal("Hello", "no.such.voice") == "That voice is not on this Mac.", "no words, and a voice that is not installed, are refused in plain words")
+    var asked = 0, halted = false
+    do {
+        _ = try Speak.save(String(repeating: sentence, count: 400), voice: voice.id, into: folder, stopped: { asked += 1; return asked > 30 })
+    } catch { halted = error is Stopped }
+    check(halted && (try? files.contentsOfDirectory(atPath: folder.path))?.count == before, "saving can be stopped part of the way, and none of these leaves a file behind")
+    check(Speak.name(for: "\n  What's this/that: a \"test\"?\nSecond line") == "What's thisthat a test" && Speak.name(for: "?!") == "Speech" && Speak.name(for: " \n") == "Speech"
+        && Speak.name(for: String(repeating: "word ", count: 30)).count <= 40, "a file is named after the first words, without the marks a name cannot have")
+
+    // Playing aloud is never tried here. What can be shown in silence: it refuses what saving refuses.
+    let player = Speak.Player()
+    var refused = false
+    do { try player.play(" ", voice: voice.id) } catch { refused = true }
+    player.stop()
+    check(refused && !player.isPlaying, "asked to say nothing, the player refuses and stays quiet")
 }

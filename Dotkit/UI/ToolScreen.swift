@@ -62,6 +62,8 @@ enum Screens {
         case "login-items": LoginItemsScreen()
         case "organise-pages": PagesScreen()
         case "sign-pdf": SignScreen()
+        case "large-files": LargeFilesScreen()
+        case "text-to-speech": SpeakScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)
