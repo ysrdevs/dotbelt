@@ -8,6 +8,11 @@
 	<string>Dotkit shows how loud your microphone hears you in Camera &amp; Mic, and adds your voice to a screen recording when you ask for it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Dotkit writes out the speech in the files you give it. The sound never leaves this Mac.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
