@@ -75,13 +75,15 @@ final class AppState: ObservableObject {
     static func fits(_ tool: Tool, _ urls: [URL]) -> Bool {
         if let tool = tool as? FileTool {
             if tool.takesFolders { return true }
-            // What is inside a folder is not looked at here; it might fit.
-            return urls.contains { $0.isFolder || $0.isOne(of: tool.accepts) }
+            // What is inside a folder is not looked at here; it might fit. An app is a folder too, but
+            // one that is never opened up.
+            return urls.contains { ($0.isFolder && !$0.isPackage) || $0.isOne(of: tool.accepts) }
         }
         switch tool.info.id {
         case "batch-rename": return true
         case "find-duplicates": return urls.contains { $0.isFolder }
         case "qr-code": return urls.contains { $0.isOne(of: [.image]) }
+        case "uninstall-apps": return urls.contains { $0.pathExtension.lowercased() == "app" }
         default: return false
         }
     }
@@ -105,6 +107,8 @@ final class AppState: ObservableObject {
                     DuplicatesModel.shared.add(held)
                 } else if id == "qr-code", let picture = held.first(where: { $0.isOne(of: [.image]) }) {
                     QRModel.shared.read(picture)
+                } else if id == "uninstall-apps" {
+                    UninstallModel.shared.add(held)
                 }
                 held = []
             }

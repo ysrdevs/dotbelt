@@ -7,13 +7,15 @@
 //   swiftc -O -D ONLY_IMAGES Dotkit/Core/Kit/*.swift Dotkit/Core/Images/*.swift \
 //     Tools/check/Support.swift Tools/check/ImagesChecks.swift Tools/check/main.swift -o /tmp/dotkit-check-images
 //
-// The folder given is emptied first. Nothing outside it is read or written.
+// The folder given is emptied first. Nothing outside it is written, and nothing goes to the Trash.
 
 import Foundation
 
 scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files")
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+// Anything a tool moves to the Trash goes to a folder in here instead. The real Trash is never touched.
+Bin.standIn = scratch.appendingPathComponent("trash", isDirectory: true)
 
 #if ONLY_KIT
 checkKit()

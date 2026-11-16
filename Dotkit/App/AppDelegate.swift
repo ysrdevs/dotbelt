@@ -197,6 +197,8 @@ struct Root: View {
 ///   DOTKIT_TEXT=<text>         type into the tool's first box (DOTKIT_TEXT2 for the second)
 ///   DOTKIT_RUN=1               press the tool's button
 ///   DOTKIT_OUTPUT=<folder>     where new files go, instead of the folder in Downloads
+///   DOTKIT_DEMO=1              show made-up apps and login items instead of this Mac's own
+///   DOTKIT_PICK=<name>         choose an app in Uninstall Apps, or open an item in Login Items
 struct Trial {
     private let env = ProcessInfo.processInfo.environment
 

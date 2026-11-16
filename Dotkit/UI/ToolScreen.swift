@@ -55,6 +55,8 @@ enum Screens {
         case "keep-awake": AwakeScreen()
         case "speed-test": SpeedScreen()
         case "record-screen": RecordScreen()
+        case "uninstall-apps": UninstallScreen()
+        case "login-items": LoginItemsScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)

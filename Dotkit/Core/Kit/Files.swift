@@ -45,6 +45,11 @@ extension URL {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
     }
 
+    /// A folder that Finder shows as one thing, such as an app.
+    var isPackage: Bool {
+        isFolder && kind?.conforms(to: .package) == true
+    }
+
     /// The kind of file this is, going by its name.
     var kind: UTType? {
         UTType(filenameExtension: pathExtension)
@@ -55,6 +60,28 @@ extension URL {
         if kinds.contains(.item) || kinds.contains(.data) { return true }
         guard let kind else { return false }
         return kinds.contains { kind.conforms(to: $0) }
+    }
+}
+
+/// Moving things to the Trash, where they can be put back from. Every tool that bins something goes
+/// through here, so that the checks can send their made-up files to a folder of their own and never
+/// touch the real Trash.
+enum Bin {
+    /// Where things go instead of the Trash, when set. Only the checks set it.
+    static var standIn: URL?
+
+    /// Moves a file or folder to the Trash and says where it landed.
+    @discardableResult
+    static func move(_ url: URL) throws -> URL? {
+        if let standIn {
+            try FileManager.default.createDirectory(at: standIn, withIntermediateDirectories: true)
+            let place = standIn.appendingPathComponent(UUID().uuidString + " " + url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: place)
+            return place
+        }
+        var landed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &landed)
+        return landed as URL?
     }
 }
 

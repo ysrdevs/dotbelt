@@ -107,7 +107,7 @@ enum Duplicates {
     /// Moves files to the Trash, where they can be put back from. Returns how many could not be moved.
     static func trash(_ files: [URL]) -> Int {
         files.reduce(0) { failed, file in
-            ((try? FileManager.default.trashItem(at: file, resultingItemURL: nil)) != nil) ? failed : failed + 1
+            ((try? Bin.move(file)) != nil) ? failed : failed + 1
         }
     }
 }
