@@ -631,6 +631,8 @@ private func checkLockFolder() {
     do { _ = try tool.run(job) } catch { halted = error is Stopped }
     check(halted && (try? files.contentsOfDirectory(atPath: folder.path)) == [], "stopped part of the way, it leaves no half-made image")
     try? files.removeItem(at: heavy)
+    let listed = (try? LockFolder.hdiutil(["info"], password: "", job: lockQuiet))?.printed ?? ""
+    check(!listed.contains(folder.path), "nor its half-made disk left showing in the Finder")
     check(lockOpenImages().isEmpty, "and no image is left open: every one looked into was closed again")
 }
 

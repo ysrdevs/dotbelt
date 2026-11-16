@@ -65,6 +65,7 @@ struct LockFolder: FileTool {
             let opened = try LockFolder.hdiutil(["imageinfo", "-stdinpass", place.path], password: password, job: job)
             guard opened.status == 0 else { throw Problem("The locked copy did not open again with the password, so it was not kept.") }
         } catch {
+            LockFolder.letGo(of: place)
             try? FileManager.default.removeItem(at: place)
             throw error
         }
@@ -109,6 +110,34 @@ struct LockFolder: FileTool {
             if let shut { throw refuse(shut) }
         }
         return count
+    }
+
+    /// While it copies, hdiutil has the half-made image open as a disk. Cut short, it can leave that
+    /// disk behind, in the Finder and all. This puts away any disk that comes from the image at `place`.
+    static func letGo(of place: URL) {
+        func run(_ arguments: [String]) -> Data? {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            process.arguments = arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            let said = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return said
+        }
+        guard let said = run(["info", "-plist"]),
+              let list = try? PropertyListSerialization.propertyList(from: said, format: nil) as? [String: Any],
+              let images = list["images"] as? [[String: Any]]
+        else { return }
+        let mine = place.resolvingSymlinksInPath().path
+        for image in images {
+            guard let path = image["image-path"] as? String, URL(fileURLWithPath: path).resolvingSymlinksInPath().path == mine else { continue }
+            // The first of its parts is the whole disk; putting that away puts the rest away with it.
+            let parts = (image["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }.sorted { $0.count < $1.count }
+            if let whole = parts.first { _ = run(["detach", whole, "-force"]) }
+        }
     }
 
     /// A name a disk can have.
