@@ -122,8 +122,17 @@ final class Job {
     /// Where new files go. Originals are never changed.
     let folder: URL
 
+    /// What a job says about its files as it goes, for whoever is showing it.
+    enum News {
+        /// Work on this file has begun.
+        case began(URL)
+        /// This file is done, and this is what was made of it.
+        case made(Output)
+    }
+
     private let report: (Double, String) -> Void
     private let stopped: () -> Bool
+    private let news: (News) -> Void
     private let lock = NSLock()
     private var taken: Set<String> = []
     private var base = 0.0, span = 1.0
@@ -132,13 +141,15 @@ final class Job {
 
     init(
         inputs: [URL], settings: Settings, folder: URL,
-        report: @escaping (Double, String) -> Void = { _, _ in }, stopped: @escaping () -> Bool = { false }
+        report: @escaping (Double, String) -> Void = { _, _ in }, stopped: @escaping () -> Bool = { false },
+        news: @escaping (News) -> Void = { _ in }
     ) {
         self.inputs = inputs
         self.settings = settings
         self.folder = folder
         self.report = report
         self.stopped = stopped
+        self.news = news
     }
 
     /// Says how far along the job is, from 0 to 1. Inside `part`, it is how far along that part is.
@@ -207,6 +218,7 @@ final class Job {
     /// Works through the files, up to `lanes` of them at once (0 is one for each core this Mac can
     /// spare), and gives the results back in the order of the files. A file that fails does not stop
     /// the others. `work` gets a job of its own for each file, whose progress is that file's alone.
+    /// Each result is also told as news the moment it is ready, from whichever thread made it.
     func each(lanes: Int = 0, _ work: (URL, Job) throws -> Output) throws -> [Output] {
         let count = inputs.count
         let width = max(1, min(count, lanes > 0 ? lanes : Job.spare))
@@ -229,6 +241,7 @@ final class Job {
                 }, stopped: stopped)
                 mine.whole = self
                 tally.begin()
+                news(.began(input))
                 var output: Output?
                 autoreleasepool {
                     do {
@@ -246,6 +259,7 @@ final class Job {
                 outputs[index] = output
                 turn.unlock()
                 tally.set(index, 1)
+                news(.made(output))
             }
         }
 

@@ -42,6 +42,7 @@ struct FileToolView: View {
         }
         .animation(.easeOut(duration: 0.18), value: session.phase)
         .animation(.easeOut(duration: 0.18), value: session.items)
+        .animation(.easeOut(duration: 0.18), value: session.made.count)
     }
 
     private var empty: some View {
@@ -73,7 +74,8 @@ struct FileToolView: View {
                     }
                     ForEach(session.items) { item in
                         FileRow(
-                            item: item, made: session.result(for: item), color: color, idle: session.phase == .idle,
+                            item: item, made: session.result(for: item), working: session.isBusy(item), color: color,
+                            idle: session.phase == .idle,
                             ordered: tool.together, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
                         )
                     }
@@ -201,6 +203,8 @@ struct Thumbnail: View {
 struct FileRow: View {
     let item: FileSession.Item
     let made: FileSession.Made?
+    /// True while this file is the one being worked on.
+    var working = false
     let color: UInt32
     let idle: Bool
     let ordered: Bool
@@ -222,6 +226,12 @@ struct FileRow: View {
             Spacer(minLength: 8)
             if let made {
                 Change(before: item.bytes, made: made, color: color)
+                    .transition(.opacity)
+            } else if working {
+                WorkingDots(color: color)
+                    .frame(width: WorkingDots.size.width, height: WorkingDots.size.height)
+                    .padding(.trailing, 2)
+                    .transition(.opacity)
             } else if idle, hovering {
                 if ordered {
                     SmallIcon(symbol: "chevron.up") { move(-1) }
@@ -263,6 +273,41 @@ struct FileRow: View {
                 .foregroundStyle(Ink.secondary)
         }
     }
+}
+
+/// Three dots that light one after another, beside a file that is being worked on. The window server
+/// moves them, so they cost the app nothing however many rows show them.
+struct WorkingDots: NSViewRepresentable {
+    let color: UInt32
+
+    static let size = CGSize(width: 21, height: 5)
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: CGRect(origin: .zero, size: WorkingDots.size))
+        view.wantsLayer = true
+        let row = CAReplicatorLayer()
+        row.frame = view.bounds
+        row.instanceCount = 3
+        row.instanceTransform = CATransform3DMakeTranslation(8, 0, 0)
+        row.instanceDelay = 0.16
+        let dot = CALayer()
+        dot.frame = CGRect(x: 0, y: 0, width: 5, height: 5)
+        dot.cornerRadius = 2.5
+        dot.backgroundColor = NSColor(Color(hex: color)).cgColor
+        dot.opacity = 0.22
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.22
+        pulse.duration = 0.64
+        pulse.repeatCount = .infinity
+        pulse.isRemovedOnCompletion = false
+        dot.add(pulse, forKey: "pulse")
+        row.addSublayer(dot)
+        view.layer?.addSublayer(row)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 /// How much smaller or larger the new file is, or a tick when size is not the point.

@@ -212,7 +212,20 @@ final class FileSession: ObservableObject {
     @Published private(set) var forecast: String?
     private var foreseeing = StopFlag()
     @Published private(set) var phase = Phase.idle
-    @Published private(set) var made: [Made] = []
+    /// What has been made so far. It fills up while the job runs, a file at a time.
+    @Published private(set) var made: [Made] = [] {
+        didSet {
+            bySource = [:]
+            for one in made {
+                if let source = one.output.source, bySource[source] == nil { bySource[source] = one }
+            }
+        }
+    }
+    private var bySource: [URL: Made] = [:]
+    /// The files being worked on at this moment.
+    @Published private(set) var busy: Set<URL> = []
+    /// True when the job was stopped with some of the files already done.
+    @Published private(set) var cutShort = false
     @Published var problem: String?
     private var flag = StopFlag()
     private var lastReport = Date.distantPast
@@ -264,6 +277,8 @@ final class FileSession: ObservableObject {
     func reset() {
         items = []
         made = []
+        busy = []
+        cutShort = false
         phase = .idle
         problem = nil
     }
@@ -272,9 +287,14 @@ final class FileSession: ObservableObject {
         phase == .idle && items.count >= tool.least
     }
 
-    /// What was made from `item`, once the job has finished.
+    /// What was made from `item`, as soon as that file is done.
     func result(for item: Item) -> Made? {
-        made.first { $0.output.source == item.url }
+        bySource[item.url]
+    }
+
+    /// Whether `item` is being worked on at this moment.
+    func isBusy(_ item: Item) -> Bool {
+        busy.contains(item.url)
     }
 
     /// Results that did not come from one file alone, such as a merged PDF.
@@ -294,8 +314,15 @@ final class FileSession: ObservableObject {
         let flag = StopFlag()
         self.flag = flag
         made = []
+        busy = []
+        cutShort = false
         problem = nil
         phase = .working(0, "")
+        // Each file's result is shown as soon as it is ready, a handful of times a second at most.
+        let post = Post { [weak self] steps in
+            guard let self, self.flag === flag, case .working = self.phase else { return }
+            self.take(steps)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let job = Job(inputs: inputs, settings: settings, folder: folder, report: { fraction, label in
                 DispatchQueue.main.async {
@@ -306,21 +333,53 @@ final class FileSession: ObservableObject {
                     self.lastReport = now
                     self.phase = .working(fraction, label)
                 }
-            }, stopped: { flag.isSet })
+            }, stopped: { flag.isSet }, news: { news in
+                switch news {
+                case .began(let url): post.add(.began(url))
+                case .made(let output): post.add(.made(Made(output: output, bytes: output.file?.bytes ?? 0)))
+                }
+            })
             let result = Result { try tool.run(job) }
             let made = ((try? result.get()) ?? []).map { Made(output: $0, bytes: $0.file?.bytes ?? 0) }
             DispatchQueue.main.async {
                 guard let self, self.flag === flag else { return }
+                let late = post.drain()
+                self.busy = []
                 switch result {
                 case .success:
                     self.made = made
                     self.phase = .finished
                 case .failure(let error):
-                    self.phase = .idle
-                    if !(error is Stopped) { self.problem = error.localizedDescription }
+                    // Stopped part of the way: what was finished is on the disk, and is shown as done.
+                    self.take(late)
+                    self.busy = []
+                    if error is Stopped, !self.made.isEmpty {
+                        self.cutShort = true
+                        self.phase = .finished
+                    } else {
+                        self.made = []
+                        self.phase = .idle
+                        if !(error is Stopped) { self.problem = error.localizedDescription }
+                    }
                 }
             }
         }
+    }
+
+    /// Takes in what a running job has said about its files.
+    private func take(_ steps: [Post.Step]) {
+        var made = self.made, busy = self.busy
+        for step in steps {
+            switch step {
+            case .began(let url):
+                busy.insert(url)
+            case .made(let one):
+                if let source = one.output.source { busy.remove(source) }
+                made.append(one)
+            }
+        }
+        if made.count != self.made.count { self.made = made }
+        if busy != self.busy { self.busy = busy }
     }
 
     func stop() {
@@ -344,6 +403,7 @@ final class FileSession: ObservableObject {
             return "\(items.count) \(Noun.of(tool, count: items.count)) · \(Bytes.text(total))"
         case .finished:
             let failed = made.filter { $0.output.failed }.count, good = made.count - failed
+            if cutShort { return "Stopped · \(good) of \(items.count) done" }
             if good == 0 { return failed == 1 ? "That did not work" : "None of them worked" }
             if failed > 0 { return "\(good) done · \(failed) failed" }
             let after = made.reduce(Int64(0)) { $0 + $1.bytes }
@@ -354,6 +414,48 @@ final class FileSession: ObservableObject {
             }
             return after > 0 ? "Done · \(Bytes.text(after))" : "Done"
         }
+    }
+}
+
+/// Gathers what a job says about its files, from any thread, and hands it to the screen in batches:
+/// a thousand small files finishing must not mean a thousand redraws.
+final class Post {
+    enum Step {
+        case began(URL)
+        case made(FileSession.Made)
+    }
+
+    private let lock = NSLock()
+    private var waiting: [Step] = []
+    private var due = false
+    private let deliver: ([Step]) -> Void
+
+    /// `deliver` is called on the main thread.
+    init(deliver: @escaping ([Step]) -> Void) {
+        self.deliver = deliver
+    }
+
+    func add(_ step: Step) {
+        lock.lock()
+        waiting.append(step)
+        let first = !due
+        due = true
+        lock.unlock()
+        guard first else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [self] in
+            let steps = drain()
+            if !steps.isEmpty { deliver(steps) }
+        }
+    }
+
+    /// What has been said and not yet handed over.
+    func drain() -> [Step] {
+        lock.lock()
+        defer { lock.unlock() }
+        let steps = waiting
+        waiting = []
+        due = false
+        return steps
     }
 }
 

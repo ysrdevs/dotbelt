@@ -46,6 +46,31 @@ private struct Dawdle: EachFileTool {
     }
 }
 
+/// What a job said about its files as it went, gathered from many threads, with how many results the
+/// folder held at the moment each was told.
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var began: [URL] = []
+    private(set) var made: [Output] = []
+    /// For each result told: true when its file was already there to be opened.
+    private(set) var there: [Bool] = []
+    /// For each result told: how many files had begun and not yet been told as done.
+    private(set) var open: [Int] = []
+
+    func take(_ news: Job.News) {
+        lock.lock()
+        switch news {
+        case .began(let url):
+            began.append(url)
+        case .made(let output):
+            made.append(output)
+            there.append(output.failed || output.file.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+            open.append(began.count - made.count)
+        }
+        lock.unlock()
+    }
+}
+
 /// What a job said about how far along it was, gathered from many threads.
 private final class Said: @unchecked Sendable {
     private let lock = NSLock()
@@ -120,4 +145,27 @@ func checkKit() {
     let one = (try? lone.run(Job(inputs: [inputs[0]], settings: Settings(), folder: fresh("lone")))) ?? []
     check(one.count == 1 && one[0].file?.lastPathComponent == "same.txt" && ((try? lone.run(Job(inputs: [], settings: Settings(), folder: fresh("none")))) ?? [Output()]).isEmpty,
           "one file works, and none at all gives nothing")
+
+    // Each file's result is told as it is ready, not all at the end.
+    let heard = Heard()
+    var slow = Dawdle()
+    slow.lanes = 4
+    let told = (try? slow.run(Job(inputs: inputs, settings: Settings(), folder: fresh("news"), news: { heard.take($0) }))) ?? []
+    check(heard.began.count == inputs.count && Set(heard.began) == Set(inputs), "a job says when each file is begun, once")
+    check(heard.made.count == told.count && Set(heard.made.compactMap(\.source)) == Set(told.compactMap(\.source))
+        && heard.made.filter(\.failed).count == told.filter(\.failed).count,
+          "a job tells each file's result, the failures too, and they are the ones it gives at the end")
+    check(heard.there.allSatisfy { $0 }, "a result is told only once its file is there")
+    // With four at once, the first results are told while most of the files have not even begun.
+    check(heard.open.first.map { $0 <= 4 } == true && heard.made.count > 8 && heard.began.count == 40
+        && heard.open.prefix(8).allSatisfy { $0 <= 4 }, "results are told while the rest are still to do")
+    let early = Heard()
+    let halted = Said()
+    _ = try? Dawdle().run(Job(inputs: inputs, settings: Settings(), folder: fresh("news-stop"), stopped: {
+        halted.add(0)
+        return halted.all.count > 12
+    }, news: { early.take($0) }))
+    let kept = ((try? FileManager.default.contentsOfDirectory(atPath: fresh("news-stop").path)) ?? []).count
+    print("     stopped with \(early.made.count) results told and \(kept) files made")
+    check(early.made.filter { !$0.failed }.count == kept && kept < 36, "a stopped job has told every result it finished, and no more")
 }

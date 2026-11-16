@@ -198,6 +198,8 @@ struct Root: View {
 ///   DOTKIT_RUN=1               press the tool's button
 ///   DOTKIT_OUTPUT=<folder>     where new files go, instead of the folder in Downloads
 ///   DOTKIT_HOLD=<seconds>      keep the window up that long before the picture, to measure the app at rest
+///   DOTKIT_PART=<number>       take the picture part of the way through a job, once that many files are done
+///   DOTKIT_STOP=1              with DOTKIT_PART: press Stop at that point instead, and take the picture after
 ///   DOTKIT_DEMO=1              show made-up apps and login items instead of this Mac's own
 ///   DOTKIT_PICK=<name>         choose an app in Uninstall Apps, or open an item in Login Items
 struct Trial {
@@ -250,23 +252,37 @@ struct Trial {
         let began = Date()
         // DOTKIT_HOLD keeps the window up that many seconds first, for measuring the app at rest.
         let hold = Double(env["DOTKIT_HOLD"] ?? "") ?? 0
-        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
+        func shoot() {
+            if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                print("SHOT \(path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+            }
+            exit(0)
+        }
+        var part = Int(env["DOTKIT_PART"] ?? "")
+        Timer.scheduledTimer(withTimeInterval: part == nil ? 0.2 : 0.02, repeats: true) { timer in
             var busy = false
             if let id = state.open, let tool = Catalog.tool(id) as? FileTool, env["DOTKIT_RUN"] != nil {
-                busy = state.files(tool).phase != .finished && state.files(tool).problem == nil
+                let session = state.files(tool)
+                busy = session.phase != .finished && session.problem == nil
+                // Part of the way through: the picture is taken at once, while the rest are still going.
+                if let reached = part, busy, session.made.count >= reached, env["DOTKIT_STOP"] != nil {
+                    session.stop()
+                    part = nil
+                    return
+                }
+                if let part, busy, session.made.count >= part {
+                    timer.invalidate()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { shoot() }
+                    return
+                }
             }
             let waited = Date().timeIntervalSince(began)
             guard (!busy && !Trial.busy && waited > max(1.2, hold)) || waited > 180 else { return }
             timer.invalidate()
             // One more moment for the last change to be drawn.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                    view.cacheDisplay(in: view.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-                    print("SHOT \(path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
-                }
-                exit(0)
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { shoot() }
         }
     }
 }
