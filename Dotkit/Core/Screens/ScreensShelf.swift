@@ -8,6 +8,14 @@ enum ScreensShelf {
             group: .images, symbol: "eyedropper", words: ["color", "hex", "rgb", "hsl", "eyedropper", "sample"]
         )),
         ScreenTool(info: ToolInfo(
+            id: "organise-pages", name: "Organise Pages", summary: "Move, turn and take out the pages of a PDF.",
+            group: .pdf, symbol: "rectangle.grid.2x2.fill", words: ["reorder", "rearrange", "delete", "remove", "organize", "sort", "pages"]
+        )),
+        ScreenTool(info: ToolInfo(
+            id: "sign-pdf", name: "Sign PDF", summary: "Put your signature on a PDF: drawn, typed or from a photo.",
+            group: .pdf, symbol: "signature", words: ["signature", "sign", "autograph", "contract", "form", "initials"]
+        )),
+        ScreenTool(info: ToolInfo(
             id: "qr-code", name: "QR Code", summary: "Make a QR code, or read one from a picture.",
             group: .files, symbol: "qrcode", words: ["barcode", "scan", "wifi", "link"]
         )),

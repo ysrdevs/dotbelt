@@ -50,9 +50,13 @@ extension URL {
         isFolder && kind?.conforms(to: .package) == true
     }
 
-    /// The kind of file this is, going by its name.
+    /// The kind of file this is, going by its name. Some kinds are folders that Finder shows as one
+    /// thing, such as a text document with pictures (.rtfd), and are only found when asked for as such.
     var kind: UTType? {
-        UTType(filenameExtension: pathExtension)
+        let plain = UTType(filenameExtension: pathExtension)
+        if let plain, !plain.isDynamic { return plain }
+        if let bundle = UTType(filenameExtension: pathExtension, conformingTo: .package), !bundle.isDynamic { return bundle }
+        return plain
     }
 
     /// Whether this file is one of `kinds`.

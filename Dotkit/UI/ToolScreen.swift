@@ -60,6 +60,8 @@ enum Screens {
         case "camera-mic-check": CameraScreen()
         case "uninstall-apps": UninstallScreen()
         case "login-items": LoginItemsScreen()
+        case "organise-pages": PagesScreen()
+        case "sign-pdf": SignScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)

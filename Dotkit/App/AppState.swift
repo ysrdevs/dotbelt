@@ -84,6 +84,7 @@ final class AppState: ObservableObject {
         case "find-duplicates": return urls.contains { $0.isFolder }
         case "qr-code": return urls.contains { $0.isOne(of: [.image]) }
         case "uninstall-apps": return urls.contains { $0.pathExtension.lowercased() == "app" }
+        case "organise-pages", "sign-pdf": return urls.contains { $0.isOne(of: [.pdf]) }
         default: return false
         }
     }
@@ -109,6 +110,10 @@ final class AppState: ObservableObject {
                     QRModel.shared.read(picture)
                 } else if id == "uninstall-apps" {
                     UninstallModel.shared.add(held)
+                } else if id == "organise-pages", let pdf = held.first(where: { $0.isOne(of: [.pdf]) }) {
+                    PagesModel.shared.open(pdf)
+                } else if id == "sign-pdf", let pdf = held.first(where: { $0.isOne(of: [.pdf]) }) {
+                    SignModel.shared.open(pdf)
                 }
                 held = []
             }

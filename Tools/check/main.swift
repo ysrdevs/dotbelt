@@ -11,7 +11,7 @@
 
 import Foundation
 
-scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files")
+scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files").absoluteURL.standardizedFileURL
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
 // Anything a tool moves to the Trash goes to a folder in here instead. The real Trash is never touched.
