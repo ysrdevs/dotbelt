@@ -81,7 +81,7 @@ struct DocumentsToPDF: EachFileTool {
         if isWeb(input) {
             words = try web(input)
         } else if isKind(markdown) || ending == "md" || ending == "markdown" {
-            words = Markdown.words(try text(input), beside: input.deletingLastPathComponent())
+            words = MarkdownWords.words(try text(input), beside: input.deletingLastPathComponent())
         } else {
             var type: NSAttributedString.DocumentType?
             if kind?.conforms(to: .rtfd) == true || ending == "rtfd" { type = .rtfd }
@@ -346,7 +346,7 @@ struct DocumentsToPDF: EachFileTool {
 
 /// Turns Markdown into words with fonts: headings, bold and italic, lists, quotes, code, tables, links
 /// and pictures that are on this Mac. macOS reads the Markdown; this gives each part its look.
-enum Markdown {
+enum MarkdownWords {
     private static let body: CGFloat = 11
 
     private static func face(_ size: CGFloat, bold: Bool = false, italic: Bool = false, code: Bool = false) -> NSFont {

@@ -22,7 +22,14 @@ enum Command {
         case "help", "--help", "-h":
             if words.count > 1, let tool = Catalog.tool(words[1]) { help(tool) } else { usage() }
         default:
-            guard let tool = Catalog.tool(first) else { return }
+            guard let tool = Catalog.tool(first) else {
+                // A word shaped like a tool's name that is no tool is a slip, and is said to be one.
+                // Anything else (a file, or what macOS passes when it opens an app) lets the window open.
+                let shaped = first.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) != nil
+                guard shaped, !FileManager.default.fileExists(atPath: first) else { return }
+                say("There is no tool called \(first). \"\(Look.name) list\" shows them all.")
+                exit(2)
+            }
             run(tool, Array(words.dropFirst()))
         }
         exit(0)
