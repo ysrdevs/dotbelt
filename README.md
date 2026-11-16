@@ -1,6 +1,6 @@
 # Dotkit
 
-82 small tools for the Mac in one app. Free and open source.
+83 small tools for the Mac in one app. Free and open source.
 
 ![The first page](docs/home.png)
 
@@ -16,7 +16,7 @@ Needs macOS 14 or later.
 
 ## The tools
 
-**Images (11):** Compress Images, Convert Images, Resize Images, Crop Images, Remove Background, Rotate & Flip, Watermark, Blur Faces, Remove Metadata, Make Icons, Colour Picker
+**Images (12):** Compress Images, Convert Images, Resize Images, Images to GIF, Crop Images, Remove Background, Rotate & Flip, Watermark, Blur Faces, Remove Metadata, Make Icons, Colour Picker
 
 **PDF (15):** Merge PDFs, Compress PDF, Split PDF, Images to PDF, Documents to PDF, PDF to Images, Extract Pages, Rotate PDF, Make Searchable, Page Numbers, Watermark PDF, Add Password, Remove Password, Organise Pages, Sign PDF
 
@@ -36,7 +36,7 @@ Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop the
 
 ### From Terminal
 
-The app's own program is also a command. 66 of the tools work this way:
+The app's own program is also a command. 67 of the tools work this way:
 
 ```bash
 /Applications/Dotkit.app/Contents/MacOS/Dotkit list
@@ -56,7 +56,7 @@ echo '*/15 9-17 * * 1-5' | /Applications/Dotkit.app/Contents/MacOS/Dotkit cron-e
 
 ### From AI apps
 
-Dotkit can serve the same 66 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
+Dotkit can serve the same 67 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
 
 ```json
 {

@@ -87,13 +87,19 @@ struct VideoToGIF: EachFileTool {
         guard reader.startReading() else { throw Movie.problem(reader.error, or: "The video could not be read.") }
 
         let file = try GIFWriter(at: place, width: Int(size.width), height: Int(size.height), look: look)
+        // Very rarely the system never hands over the next frame. The read is watched, so that a quiet
+        // one is ended and said to have failed, and Stop still works, instead of waiting for ever.
+        let watch = ReadWatch(reader, job: job)
+        defer { watch.end() }
         do {
             // A video with fewer frames a second than the GIF gives fewer, each shown for longer.
             var last = -1
             while true {
                 try job.check()
                 let more: Bool = try autoreleasepool {
-                    guard let piece = from.copyNextSampleBuffer() else { return false }
+                    let next = from.copyNextSampleBuffer()
+                    watch.beat()
+                    guard let piece = next else { return false }
                     let time = CMSampleBufferGetPresentationTimeStamp(piece) - movie.range.start
                     let tick = Int((time.seconds * Double(fps)).rounded())
                     guard tick < count else { return false }
@@ -107,6 +113,8 @@ struct VideoToGIF: EachFileTool {
                 }
                 if !more { break }
             }
+            try job.check()
+            if watch.gaveUp { throw Problem("The video stopped giving frames part of the way through. Try it again.") }
             if reader.status == .failed {
                 throw Movie.problem(reader.error, or: "The video could not be read all the way through.")
             }
@@ -139,5 +147,54 @@ struct VideoToGIF: EachFileTool {
             bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(dots), space: space,
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
         )?.makeImage()
+    }
+}
+
+/// Watches a video being read, and ends the read if the job is stopped or no frame has come for a
+/// long while. Without it, a read that never comes back would hold the tool for ever.
+final class ReadWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    private var done = false
+    private var quiet = false
+
+    /// True when the read was ended because no frame came.
+    var gaveUp: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return quiet
+    }
+
+    init(_ reader: AVAssetReader, job: Job, patience: TimeInterval = 30) {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            while true {
+                usleep(250_000)
+                lock.lock()
+                let finished = done, silence = Date().timeIntervalSince(last)
+                lock.unlock()
+                if finished { return }
+                let stopped = (try? job.check()) == nil
+                guard stopped || silence > patience else { continue }
+                lock.lock()
+                quiet = !stopped
+                lock.unlock()
+                reader.cancelReading()
+                return
+            }
+        }
+    }
+
+    /// Says a frame has just come.
+    func beat() {
+        lock.lock()
+        last = Date()
+        lock.unlock()
+    }
+
+    /// Says the reading is over.
+    func end() {
+        lock.lock()
+        done = true
+        lock.unlock()
     }
 }

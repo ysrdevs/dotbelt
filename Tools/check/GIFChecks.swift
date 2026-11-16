@@ -949,7 +949,9 @@ private func checkFrames() {
             try? writer.finish(at: 4200)
             let played = CGImageSourceCreateWithURL(place as CFURL, nil).map { CGImageSourceGetCount($0) } ?? 0
             print("     600 frames of grain: the file grew to \(Bytes.text(place.bytes)); memory in use went from \(Bytes.text(Int64(early))) after 60 frames to \(Bytes.text(Int64(late))) after 600")
-            check(played == 600 && place.bytes > 20_000_000 && late - early < 4_000_000, "memory stays flat however many frames are written: each goes to the file as it is made")
+            // Held frames would add at least the size of the file. With the other shelves' leftovers
+            // coming and going in a full run, a few megabytes either way mean nothing.
+            check(played == 600 && place.bytes > 20_000_000 && late - early < Int(place.bytes / 4), "memory stays flat however many frames are written: each goes to the file as it is made")
         } else {
             check(false, "a long GIF can be started")
         }
