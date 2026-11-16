@@ -54,6 +54,7 @@ enum Screens {
         case "find-duplicates": DuplicatesScreen()
         case "keep-awake": AwakeScreen()
         case "speed-test": SpeedScreen()
+        case "record-screen": RecordScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)

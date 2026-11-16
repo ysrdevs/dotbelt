@@ -66,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// A screen recording under way is finished off before the app goes, so that its file plays.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard RecordModel.shared.isRecording else { return .terminateNow }
+        RecordModel.shared.finish { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
     /// Files dropped on the app's icon are held on the home page until a tool is picked.
     func application(_ application: NSApplication, open urls: [URL]) {
         state.hold(urls.filter(\.isFileURL))
