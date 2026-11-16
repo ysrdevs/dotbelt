@@ -12,7 +12,7 @@ struct FindReplace: TextTool {
     let slots = [
         TextSlot(key: "text", label: "Text", prompt: "Type or paste text here"),
         TextSlot(key: "find", label: "Find", prompt: "What to look for", tall: false),
-        TextSlot(key: "replace", label: "Replace with", prompt: "Leave empty to remove what is found", tall: false),
+        TextSlot(key: "replace", label: "Replace with", prompt: "Leave empty to remove it", tall: false),
     ]
     let options = [
         Option(key: "case", label: "Match capitals", kind: .toggle, start: "no"),
