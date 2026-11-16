@@ -58,6 +58,8 @@ func checkPDF() {
     checkPageOrder()
     checkSignature()
     checkLinksKept()
+    checkOffice()
+    checkWebPages()
 }
 
 // MARK: - What the checks below share
@@ -1319,36 +1321,6 @@ private func checkMakeSearchable() {
 
 // MARK: - Documents to PDF
 
-/// Hears every request for something on the internet that this program makes, and answers it with
-/// nothing, so that nothing is ever sent.
-private final class Heard: URLProtocol {
-    static let lock = NSLock()
-    static var asked: [String] = []
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        guard let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
-        lock.lock()
-        asked.append(request.url?.absoluteString ?? "")
-        lock.unlock()
-        return true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost)) }
-    override func stopLoading() {}
-
-    static var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return asked.count
-    }
-}
-
-/// Lets a web page ask for anything, to prove that asking would be heard.
-private final class Anything: NSObject, WebResourceLoadDelegate {
-    func webView(_ sender: WebView!, resource identifier: Any!, willSend request: URLRequest!, redirectResponse: URLResponse!, from dataSource: WebDataSource!) -> URLRequest! { request }
-}
-
 /// Runs a tool away from the main thread while the main thread carries on with its own work, as it
 /// does in the app.
 private func live(_ tool: FileTool, _ inputs: [URL], _ changes: [String: String] = [:]) -> [Output] {
@@ -1437,7 +1409,15 @@ private func checkDocumentsToPDF() {
     try? rich.fileWrapper(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]).write(to: rtfd, options: .atomic, originalContentsURL: nil)
     let plain = Fixture.text("documents/notes.txt", "Plain text, line one.\n\nName      Count\nApples        3\n\nGr\u{FC}\u{DF}e, caf\u{E9}, \u{3053}\u{3093}\u{306B}\u{3061}\u{306F}.\n")
     let markdown = Fixture.text("documents/readme.md", "# Title here\n\nA paragraph with **bold words** and *italic words* and a [link](https://example.com/).\n\n- First item\n- Second item\n\n1. Step one\n2. Step two\n\n| Name | Count |\n|------|------:|\n| Apples | 3 |\n\n![Green](green.png)\n\n![Far away](http://dotkit.invalid/far.png)\n\nThe last words.\n")
-    let page = Fixture.text("documents/page.html", "<html><head><link rel=\"stylesheet\" href=\"http://dotkit.invalid/style.css\"><style>.red { color: #cc0000; }</style></head><body><h1>Heading One</h1><p>Plain words, <b>bold words</b>, <i>italic words</i> and <span class=\"red\">red words</span>. Caf\u{E9}.</p><ul><li>First item</li><li>Second item</li></ul><table border=\"1\"><tr><td>Cell A</td><td>Cell B</td></tr></table><p><img src=\"green.png\" width=\"240\" height=\"120\"></p><p><img src=\"http://dotkit.invalid/remote.png\" width=\"50\" height=\"50\"></p><p><a href=\"https://example.com/\">Linked words</a></p><script src=\"http://dotkit.invalid/code.js\"></script><p>The last words.</p></body></html>")
+    // A web page whose far-away parts are on a site on this Mac, which keeps a list of what it is asked for.
+    let site = LocalSite()
+    let far = "http://127.0.0.1:\(site?.port ?? 9)"
+    site?.serve("/style.css", .init(type: "text/css", body: Data("h1 { color: #00aa88; }".utf8)))
+    site?.serve("/remote.png", .init(type: "image/png", body: flatPNG(50, 50, red: 0.9, green: 0, blue: 0.9)))
+    site?.serve("/code.js", .init(type: "text/javascript", body: Data("document.title = 'Changed';".utf8)))
+    let source = "<html><head><title>A Page</title><link rel=\"stylesheet\" href=\"\(far)/style.css\"><style>.red { color: #cc0000; } .side { float: right; width: 150px; background: #ffe680; }</style></head><body><h1>Heading One</h1><div class=\"side\">Set to the right</div><p>Plain words, <b>bold words</b>, <i>italic words</i> and <span class=\"red\">red words</span>. Caf\u{E9}.</p><ul><li>First item</li><li>Second item</li></ul><table border=\"1\"><tr><td>Cell A</td><td>Cell B</td></tr></table><p><img src=\"green.png\" width=\"240\" height=\"120\"></p><p><img src=\"\(far)/remote.png\" width=\"50\" height=\"50\"></p><p><a href=\"https://example.com/\">Linked words</a> and <a href=\"notes.txt\">a file beside it</a></p><script src=\"\(far)/code.js\"></script><p id=\"made\">Scripts: none ran.</p><script>document.getElementById('made').textContent = 'Scripts: one ran.';</script><p>The last words.</p></body></html>"
+    let page = Fixture.text("documents/page.html", source)
+    site?.serve("/page.html", .init(body: Data(source.replacingOccurrences(of: "green.png", with: "\(far)/remote.png").utf8)))
     let empty = Fixture.text("documents/empty.txt", ""), fake = Fixture.text("documents/fake.docx", "this is not a Word document")
     let kept = Kept([rtf, docx, odt, doc, long, longer, plain, markdown, page, empty, fake, green])
     let beside = listing(folder)
@@ -1445,7 +1425,7 @@ private func checkDocumentsToPDF() {
     // Word, RTF and OpenDocument: the words, the fonts, bold and italic, sizes and colours.
     let said = "A Heading In Georgia\nPlain words, bold words, italic words and red words.\nThe last words."
     for (name, file) in [("RTF", rtf), ("Word (.docx)", docx), ("OpenDocument", odt), ("Word (.doc)", doc)] {
-        let made = go(DocumentsToPDF(), [file]).first
+        let made = live(DocumentsToPDF(), [file]).first
         let faces = fonts(made?.file), sheet = shown(made?.file), close = shown(made?.file, dots: 216)
         check(made?.note == "1 page" && made?.file?.lastPathComponent == "letter.pdf" && words(made?.file) == [said] && pageSizes(made?.file) == ["595x842"], "Documents to PDF saves a \(name) document as a PDF of one A4 page with all its words")
         check(faces == ["A Heading In Georgia=Georgia-Bold 24", "Plain words,=TimesNewRomanPSMT 12", "bold words=TimesNewRomanPS-BoldMT 12", ",=TimesNewRomanPSMT 12", "italic words=TimesNewRomanPS-ItalicMT 12", "and red words.\nThe last words.=TimesNewRomanPSMT 12"], "its fonts and sizes are kept, bold is still bold and italic still italic: \(faces.prefix(3))")
@@ -1467,7 +1447,7 @@ private func checkDocumentsToPDF() {
     check(edges[4] < edges[9] && edges[9] < edges[14], "and the wider the margins, the more pages the same words take: \(edges[4]), \(edges[9]), \(edges[14])")
 
     // Long documents.
-    let many = go(DocumentsToPDF(), [long, longer], ["paper": "letter"])
+    let many = live(DocumentsToPDF(), [long, longer], ["paper": "letter"])
     let counts = many.map { $0.file.flatMap { PDFDocument(url: $0) }?.pageCount ?? 0 }
     check(counts.count == 2 && counts[0] > 3 && counts[1] > counts[0] * 2 && many[1].note == "\(counts[1]) pages", "a long document runs over many pages, and a longer one over more: \(counts)")
     let all = many.last?.file.flatMap { PDFDocument(url: $0) }?.string ?? ""
@@ -1495,21 +1475,23 @@ private func checkDocumentsToPDF() {
     check(pictures(marked?.file) == ["240x120"] && !read.contains("Far away") && webLinks(marked?.file) == ["https://example.com/"], "a picture beside the Markdown file is shown, one on the internet is left out, and the link works")
 
     // A web page, from the main thread and from another, with nothing fetched.
-    URLProtocol.registerClass(Heard.self)
-    let probe = (try? Data(contentsOf: page)).flatMap { NSAttributedString(html: $0, options: [.baseURL: page, .webResourceLoadDelegate: Anything()], documentAttributes: nil) }
-    let heard = Heard.count
-    check(probe != nil && heard > 0, "(a web page read with nothing stopping it does ask the internet for its far-away parts, and that is heard: \(Heard.asked.map { URL(string: $0)?.lastPathComponent ?? $0 }))")
+    let asking = try? WebPDF.save(page: URL(string: far + "/page.html") ?? page, into: scratch.appendingPathComponent("out/documents-asked", isDirectory: true))
+    let heard = site?.asked ?? []
+    check(asking != nil && Set(heard) == ["/page.html", "/style.css", "/remote.png", "/code.js"], "(the same page loaded from the site, with nothing stopping it, does ask for its far-away parts, and that is heard: \(heard.sorted()))")
     let web = run(DocumentsToPDF(), [page]).first, webText = words(web?.file).first ?? ""
-    check(Thread.isMainThread && web?.failed == false && webText.hasPrefix("Heading One\nPlain words, bold words, italic words and red words. Caf\u{E9}.\n\u{2022} First item\n\u{2022} Second item\nCell A Cell B") && webText.hasSuffix("Linked words\nThe last words."), "a web page is converted when the tool is run on the main thread: \(webText.replacingOccurrences(of: "\n", with: " | ").prefix(90))")
-    let webFaces = fonts(web?.file), webPage = shown(web?.file, dots: 216)
+    check(Thread.isMainThread && web?.failed == false && web?.note == "1 page" && webText == "Heading One\nPlain words, bold words, italic words and red words. Caf\u{E9}.\nFirst item\nSecond item\nSet to the right\nCell A Cell B\nLinked words and a file beside it\nScripts: none ran.\nThe last words.", "a web page is converted when the tool is run on the main thread, accents and all, and its own scripts do not run: \(webText.replacingOccurrences(of: "\n", with: " | ").prefix(90))")
+    let webFaces = fonts(web?.file), webPage = shown(web?.file, dots: 216), flat = shown(web?.file)
     check(webFaces.contains { $0.hasPrefix("bold words=") && $0.contains("Bold") } && webFaces.contains { $0.hasPrefix("italic words=") && $0.contains("Italic") } && shows(webPage, red: 204, green: 0, blue: 0), "its bold, italic and red words are bold, italic and red")
-    check(pictures(web?.file) == ["240x120"] && shows(webPage, red: 26, green: 153, blue: 51), "the picture beside it is in the PDF, and the one on the internet is left out: \(pictures(web?.file))")
+    let side = patch(flat, red: 255, green: 230, blue: 128), heading = flat?.ink
+    check(side.map { $0.right > 500 && $0.right <= 523 && $0.left > 380 } == true && heading.map { $0.left >= 72 && $0.left < 84 && $0.top >= 72 } == true && !shows(webPage, red: 0, green: 170, blue: 136), "it is laid out as its styles say, inside the margins, with a box set to the right; the stylesheet on the internet is not used: \(side.map { "\($0.left) to \($0.right)" } ?? "none")")
+    check(pictures(web?.file) == ["240x120"] && shows(webPage, red: 26, green: 153, blue: 51) && !shows(webPage, red: 230, green: 0, blue: 230), "the picture beside it is in the PDF, and the one on the internet is left out: \(pictures(web?.file))")
+    check(webLinks(web?.file) == ["https://example.com/"], "its link to the internet works, and its link to a file on this Mac is left off, since it would only say where the file was: \(webLinks(web?.file).sorted())")
     let away = live(DocumentsToPDF(), [page, rtf, page])
     check(away.count == 3 && away.allSatisfy { !$0.failed } && words(away.first?.file) == words(web?.file) && words(away.last?.file) == words(web?.file) && words(away[1].file) == [said], "and when it is run away from the main thread, as the app does, two web pages and a document side by side")
     let both = run(DocumentsToPDF(), [page, rtf, page])
     check(both.count == 3 && both.allSatisfy { !$0.failed } && words(both.last?.file) == words(web?.file), "several files with web pages among them also work from the main thread, where they go in turn")
-    check(Heard.count == heard, "in all of that nothing was asked of the internet: \(Heard.count - heard) requests")
-    URLProtocol.unregisterClass(Heard.self)
+    check(site != nil && site?.asked == heard, "in all of that nothing was asked of the site: \((site?.asked.count ?? 0) - heard.count) requests")
+    site?.stop()
 
     let none = watched(DocumentsToPDF(), [empty, fake, rtf])
     check(none.made?.count == 3 && none.made?[0].note == "empty.txt is empty." && none.made?[1].failed == true && none.made?[1].note.hasPrefix("fake.docx could not be read.") == true && none.made?[2].failed == false && listing(none.folder) == ["letter.pdf"], "an empty file and a file that is not what its name says fail by themselves, in plain words: \(none.made?[1].note ?? "")")
@@ -1843,4 +1825,563 @@ private func checkLinksKept() {
     let files = ((try? FileManager.default.contentsOfDirectory(at: parts ?? scratch, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
     check(files.count == 2 && leads(files.first).links == ["1>2"] && leads(files.last).links.isEmpty && leads(files.last).contents == ["End>1"], "Split into 1-2 and 3: the link inside the first part still works")
     check(PDFDocument(url: hand)?.pageCount == 3 && leads(hand).links == before.links, "the original is unchanged")
+}
+
+// MARK: - Office files and web pages
+
+/// A tiny web site on this Mac, at 127.0.0.1, for the checks to load pages from. It keeps a list of
+/// what it was asked for, which is how the checks know what a page fetched and what it did not.
+private final class LocalSite {
+    struct Answer {
+        var type = "text/html; charset=utf-8"
+        var body = Data()
+        var status = 200
+        /// More lines for the top of the answer, each ending "\r\n".
+        var extra = ""
+        /// Never answers: the caller is left waiting until the site is stopped.
+        var silent = false
+    }
+
+    private let listener: Int32
+    private(set) var port = 0
+    private let lock = NSLock()
+    private var heard: [String] = []
+    private var held: [Int32] = []
+    private var answers: [String: Answer] = [:]
+
+    var asked: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return heard
+    }
+
+    func serve(_ path: String, _ answer: Answer) {
+        lock.lock()
+        answers[path] = answer
+        lock.unlock()
+    }
+
+    init?() {
+        listener = socket(AF_INET, SOCK_STREAM, 0)
+        guard listener >= 0 else { return nil }
+        var yes: Int32 = 1
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listener, $0, &length) } }
+        guard bound == 0, named == 0, listen(listener, 32) == 0 else { close(listener); return nil }
+        port = Int(UInt16(bigEndian: address.sin_port))
+        let listener = self.listener
+        Thread.detachNewThread { [weak self] in
+            while true {
+                let caller = accept(listener, nil, nil)
+                guard caller >= 0 else { return }
+                var quiet: Int32 = 1
+                setsockopt(caller, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+                Thread.detachNewThread { self?.answer(caller) }
+            }
+        }
+    }
+
+    private func answer(_ caller: Int32) {
+        var asked = Data(), piece = [UInt8](repeating: 0, count: 4096)
+        while asked.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let count = read(caller, &piece, piece.count)
+            guard count > 0 else { break }
+            asked.append(piece, count: count)
+        }
+        let first = String(decoding: asked, as: UTF8.self).components(separatedBy: "\r\n").first ?? ""
+        let parts = first.split(separator: " ")
+        let path = parts.count > 1 ? String(parts[1]) : ""
+        lock.lock()
+        heard.append(path)
+        let answer = answers[path] ?? Answer(body: Data("Nothing here.".utf8), status: 404)
+        if answer.silent { held.append(caller) }
+        lock.unlock()
+        if answer.silent { return }
+        let words = [200: "OK", 302: "Found", 404: "Not Found", 500: "Server Error"][answer.status] ?? "OK"
+        var out = Data("HTTP/1.1 \(answer.status) \(words)\r\nContent-Type: \(answer.type)\r\nContent-Length: \(answer.body.count)\r\nConnection: close\r\n\(answer.extra)\r\n".utf8)
+        out.append(answer.body)
+        out.withUnsafeBytes { _ = write(caller, $0.baseAddress, out.count) }
+        close(caller)
+    }
+
+    /// Stops the site: nobody is listening at its address any more, and those kept waiting are let go.
+    func stop() {
+        shutdown(listener, SHUT_RDWR)
+        close(listener)
+        lock.lock()
+        for caller in held { close(caller) }
+        held = []
+        lock.unlock()
+    }
+}
+
+/// A PNG picture of one flat colour, as bytes.
+private func flatPNG(_ width: Int, _ height: Int, red: CGFloat, green: CGFloat, blue: CGFloat) -> Data {
+    flat(width, height, red: red, green: green, blue: blue).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) } ?? Data()
+}
+
+/// The box round every dot of about that colour on a page, counted from the top left.
+private func patch(_ page: Bitmap?, red: Int, green: Int, blue: Int, within: Int = 40) -> (left: Int, top: Int, right: Int, bottom: Int)? {
+    guard let page else { return nil }
+    var left = Int.max, top = Int.max, right = -1, bottom = -1
+    for y in 0..<page.height {
+        for x in 0..<page.width {
+            let index = (y * page.width + x) * 4
+            guard abs(Int(page.bytes[index]) - red) < within, abs(Int(page.bytes[index + 1]) - green) < within, abs(Int(page.bytes[index + 2]) - blue) < within else { continue }
+            left = min(left, x); top = min(top, y); right = max(right, x); bottom = max(bottom, y)
+        }
+    }
+    return right < 0 ? nil : (left, top, right, bottom)
+}
+
+/// Whether a box is that wide and that tall, give or take the dot at each edge that is half its colour.
+private func sized(_ box: (left: Int, top: Int, right: Int, bottom: Int)?, _ width: Int, _ height: Int) -> Bool {
+    guard let box else { return false }
+    return abs(box.right - box.left + 1 - width) <= 1 && abs(box.bottom - box.top + 1 - height) <= 1
+}
+
+/// Runs work away from the main thread while the main thread carries on with its own, as in the app.
+private func away<Made>(_ work: @escaping () -> Made) -> Made? {
+    let held = Held<Made>()
+    Thread.detachNewThread { held.value = work() }
+    let limit = Date().addingTimeInterval(180)
+    while held.value == nil, Date() < limit { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+    return held.value
+}
+
+/// Everything in a folder, hidden files too.
+private func everything(_ folder: URL?) -> [String] {
+    guard let folder else { return [] }
+    return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+}
+
+/// What the tools have left in the Mac's folder for temporary files.
+private func leftovers() -> [String] {
+    everything(FileManager.default.temporaryDirectory).filter { $0.hasPrefix("Dotkit-") }
+}
+
+/// The words under each web link on a page of a PDF, as "words>address".
+private func linked(_ url: URL?, page number: Int = 0) -> [String] {
+    guard let url, let document = PDFDocument(url: url), let page = document.page(at: number) else { return [] }
+    return withExtendedLifetime(document) {
+        page.annotations.compactMap { note -> String? in
+            guard let address = note.url?.absoluteString else { return nil }
+            let words = page.selection(for: note.bounds.insetBy(dx: 1, dy: 3))?.string ?? ""
+            return "\(words.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines))>\(address)"
+        }
+    }
+}
+
+private let officeTop = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#
+private let officeTies = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// Writes the parts of an Office file into a folder and zips them into one file, as Office does.
+private func office(_ name: String, _ parts: [(String, Data)]) -> URL {
+    let home = Fixture.folder.appendingPathComponent("office", isDirectory: true)
+    let url = home.appendingPathComponent(name), folder = home.appendingPathComponent(name + ".parts", isDirectory: true)
+    try? FileManager.default.removeItem(at: folder)
+    for (part, data) in parts {
+        let place = folder.appendingPathComponent(part)
+        try? FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: place)
+    }
+    try? FileManager.default.removeItem(at: url)
+    let zip = Process()
+    zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+    zip.currentDirectoryURL = folder
+    zip.arguments = ["-X", "-q", "-r", url.path, "."]
+    zip.standardOutput = FileHandle.nullDevice
+    zip.standardError = FileHandle.nullDevice
+    try? zip.run()
+    zip.waitUntilExit()
+    try? FileManager.default.removeItem(at: folder)
+    return url
+}
+
+/// The part of an Office file that says where each numbered tie leads.
+private func officeRels(_ items: [(id: String, kind: String, target: String, outside: Bool)]) -> Data {
+    var text = officeTop + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    for item in items {
+        text += "<Relationship Id=\"\(item.id)\" Type=\"\(officeTies)/\(item.kind)\" Target=\"\(item.target)\"\(item.outside ? " TargetMode=\"External\"" : "")/>"
+    }
+    return Data((text + "</Relationships>").utf8)
+}
+
+/// The part of an Office file that says what kind each other part is.
+private func officeTypes(_ kinds: [(String, String)]) -> Data {
+    var text = officeTop + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/>"
+    for (part, kind) in kinds { text += "<Override PartName=\"\(part)\" ContentType=\"application/vnd.openxmlformats-officedocument.\(kind)+xml\"/>" }
+    return Data((text + "</Types>").utf8)
+}
+
+/// A Word file written by hand. Page 1: a heading; a paragraph with a link over two runs of words, a
+/// link written as a field whose instruction is split in two and carries a tip, and a link written
+/// as a field with another field inside it; a green picture; a second picture that is itself a link;
+/// a table of two rows. Then a page break, `paragraphs` more paragraphs, and the last words.
+private func wordFile(_ name: String, paragraphs: Int = 0) -> URL {
+    func run(_ words: String, _ look: String = "") -> String { "<w:r>\(look.isEmpty ? "" : "<w:rPr>\(look)</w:rPr>")<w:t xml:space=\"preserve\">\(words)</w:t></w:r>" }
+    func mark(_ kind: String) -> String { "<w:r><w:fldChar w:fldCharType=\"\(kind)\"/></w:r>" }
+    func says(_ words: String) -> String { "<w:r><w:instrText xml:space=\"preserve\">\(words)</w:instrText></w:r>" }
+    func picture(_ id: Int, link: String = "") -> String {
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"2743200\" cy=\"1371600\"/><wp:docPr id=\"\(id)\" name=\"Picture \(id)\">\(link)</wp:docPr><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"\(id)\" name=\"image\(id).png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId\(id)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2743200\" cy=\"1371600\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    }
+    func cell(_ words: String) -> String { "<w:tc><w:p>\(run(words))</w:p></w:tc>" }
+    let blue = "<w:color w:val=\"0000FF\"/><w:u w:val=\"single\"/>", edge = "w:val=\"single\" w:sz=\"4\" w:color=\"000000\""
+    var body = "<w:p>\(run("Quarterly Notes", "<w:b/><w:sz w:val=\"48\"/>"))</w:p>"
+    body += "<w:p>\(run("Sales rose. See "))<w:hyperlink r:id=\"rId6\">\(run("the full", blue))\(run(" report", blue + "<w:b/>"))</w:hyperlink>\(run(", "))"
+    body += mark("begin") + says(" HYPERLINK \"https://exa") + says("mple.org/field?a=1&amp;b=2\" \\o \"A tip\" ") + mark("separate") + run("the field link", blue) + mark("end") + run(" or ")
+    body += mark("begin") + says(" HYPERLINK \"https://example.org/outer\" ") + mark("separate") + run("page ", blue) + mark("begin") + says(" PAGE ") + mark("separate") + run("7", blue) + mark("end") + run(" of it", blue) + mark("end")
+    body += "\(run(". Caf\u{E9} &amp; cr\u{E8}me."))</w:p>"
+    body += "<w:p>\(picture(1))</w:p><w:p>\(picture(2, link: "<a:hlinkClick r:id=\"rId7\"/>"))</w:p>"
+    body += "<w:tbl><w:tblPr><w:tblBorders><w:top \(edge)/><w:left \(edge)/><w:bottom \(edge)/><w:right \(edge)/><w:insideH \(edge)/><w:insideV \(edge)/></w:tblBorders></w:tblPr><w:tr>\(cell("Region"))\(cell("Sales"))</w:tr><w:tr>\(cell("North"))\(cell("1200"))</w:tr></w:tbl>"
+    body += "<w:p><w:r><w:br w:type=\"page\"/></w:r>\(run("After the page break."))</w:p>"
+    for number in 0..<paragraphs { body += "<w:p>\(run("Paragraph \(number + 1) of a long document, with enough words in it to fill a line and run on to the next one."))</w:p>" }
+    body += "<w:p>\(run("The end."))</w:p>"
+    let document = officeTop + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"\(officeTies)\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>\(body)<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:body></w:document>"
+    return office(name, [
+        ("[Content_Types].xml", officeTypes([("/word/document.xml", "wordprocessingml.document.main")])),
+        ("_rels/.rels", officeRels([("rId1", "officeDocument", "word/document.xml", false)])),
+        ("word/document.xml", Data(document.utf8)),
+        ("word/_rels/document.xml.rels", officeRels([("rId1", "image", "media/image1.png", false), ("rId2", "image", "media/image2.png", false), ("rId6", "hyperlink", "https://example.com/report", true), ("rId7", "hyperlink", "https://example.com/picture", true)])),
+        ("word/media/image1.png", flatPNG(240, 120, red: 0.1, green: 0.6, blue: 0.2)),
+        ("word/media/image2.png", flatPNG(240, 120, red: 0.8, green: 0.1, blue: 0.7)),
+    ])
+}
+
+/// A PowerPoint file written by hand: `count` slides on a cream background, each with a title and a
+/// line of words. The first has a green picture and a link too. `wide` makes the slides 16 by 9
+/// instead of 4 by 3.
+private func slidesFile(_ name: String, slides count: Int = 3, wide: Bool = false) -> URL {
+    let spaces = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"\(officeTies)\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\""
+    let width = wide ? 12192000 : 9144000
+    let tree = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+    func box(_ id: Int, _ top: Int, _ height: Int, _ inner: String) -> String {
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"\(id)\" name=\"Box \(id)\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"685800\" y=\"\(top)\"/><a:ext cx=\"\(width - 1371600)\" cy=\"\(height)\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\"/><a:lstStyle/><a:p>\(inner)</a:p></p:txBody></p:sp>"
+    }
+    func said(_ text: String, _ size: Int, bold: Bool = false, link: String? = nil) -> String {
+        "<a:r><a:rPr lang=\"en-US\" sz=\"\(size)\"\(bold ? " b=\"1\"" : "")>\(link.map { "<a:hlinkClick r:id=\"\($0)\"/>" } ?? "")</a:rPr><a:t>\(text)</a:t></a:r>"
+    }
+    var parts: [(String, Data)] = []
+    var kinds = [("/ppt/presentation.xml", "presentationml.presentation.main"), ("/ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster"), ("/ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout"), ("/ppt/theme/theme1.xml", "theme")]
+    var listed = "", tied = [("rId1", "slideMaster", "slideMasters/slideMaster1.xml", false), ("rId2", "theme", "theme/theme1.xml", false)]
+    for number in 1...max(count, 1) {
+        kinds.append(("/ppt/slides/slide\(number).xml", "presentationml.slide"))
+        listed += "<p:sldId id=\"\(255 + number)\" r:id=\"rId\(number + 2)\"/>"
+        tied.append(("rId\(number + 2)", "slide", "slides/slide\(number).xml", false))
+        var shapes = box(2, 457200, 1143000, said("Slide \(number) title", 4000, bold: true))
+        shapes += box(3, 1828800, 914400, said("Words on slide \(number). ", 2400) + (number == 1 ? said("A slide link", 2400, link: "rId3") : ""))
+        var ties = [("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml", false)]
+        if number == 1 {
+            shapes += "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Picture\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x=\"685800\" y=\"3200400\"/><a:ext cx=\"2743200\" cy=\"1371600\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>"
+            ties += [("rId2", "image", "../media/image1.png", false), ("rId3", "hyperlink", "https://example.com/slides", true)]
+        }
+        parts.append(("ppt/slides/slide\(number).xml", Data((officeTop + "<p:sld \(spaces)><p:cSld><p:spTree>\(tree)\(shapes)</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>").utf8)))
+        parts.append(("ppt/slides/_rels/slide\(number).xml.rels", officeRels(ties)))
+    }
+    let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>", line = "<a:ln w=\"9525\">\(fill)</a:ln>", effect = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    let colours = [("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "44546A"), ("lt2", "E7E6E6"), ("accent1", "4472C4"), ("accent2", "ED7D31"), ("accent3", "A5A5A5"), ("accent4", "FFC000"), ("accent5", "5B9BD5"), ("accent6", "70AD47"), ("hlink", "0563C1"), ("folHlink", "954F72")].map { "<a:\($0.0)><a:srgbClr val=\"\($0.1)\"/></a:\($0.0)>" }.joined()
+    let faces = "<a:latin typeface=\"Helvetica\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>"
+    let theme = officeTop + "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office\"><a:themeElements><a:clrScheme name=\"Office\">\(colours)</a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont>\(faces)</a:majorFont><a:minorFont>\(faces)</a:minorFont></a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst>\(fill)\(fill)\(fill)</a:fillStyleLst><a:lnStyleLst>\(line)\(line)\(line)</a:lnStyleLst><a:effectStyleLst>\(effect)\(effect)\(effect)</a:effectStyleLst><a:bgFillStyleLst>\(fill)\(fill)\(fill)</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+    let master = officeTop + "<p:sldMaster \(spaces)><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFF4D6\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>\(tree)</p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>"
+    let layout = officeTop + "<p:sldLayout \(spaces) type=\"blank\"><p:cSld name=\"Blank\"><p:spTree>\(tree)</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+    let show = officeTop + "<p:presentation \(spaces)><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>\(listed)</p:sldIdLst><p:sldSz cx=\"\(width)\" cy=\"6858000\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>"
+    parts += [
+        ("[Content_Types].xml", officeTypes(kinds)),
+        ("_rels/.rels", officeRels([("rId1", "officeDocument", "ppt/presentation.xml", false)])),
+        ("ppt/presentation.xml", Data(show.utf8)),
+        ("ppt/_rels/presentation.xml.rels", officeRels(tied)),
+        ("ppt/theme/theme1.xml", Data(theme.utf8)),
+        ("ppt/slideMasters/slideMaster1.xml", Data(master.utf8)),
+        ("ppt/slideMasters/_rels/slideMaster1.xml.rels", officeRels([("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml", false), ("rId2", "theme", "../theme/theme1.xml", false)])),
+        ("ppt/slideLayouts/slideLayout1.xml", Data(layout.utf8)),
+        ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", officeRels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml", false)])),
+        ("ppt/media/image1.png", flatPNG(240, 120, red: 0.1, green: 0.6, blue: 0.2)),
+    ]
+    return office(name, parts)
+}
+
+/// The letters Excel names a column by: A, B … Z, AA, AB.
+private func columnName(_ column: Int) -> String {
+    var number = column + 1, text = ""
+    while number > 0 {
+        text = String(UnicodeScalar(UInt8(65 + (number - 1) % 26))) + text
+        number = (number - 1) / 26
+    }
+    return text
+}
+
+/// An Excel file written by hand. Each sheet has `rows` rows and `columns` columns: the first row
+/// names the columns ("Sales A", "Sales B"), the first cell of each row below says which row it is ("Row-2"),
+/// and every other cell holds a number that says its row and column. Zero rows leaves the sheets empty.
+private func sheetsFile(_ name: String, sheets names: [String] = ["Sales"], rows: Int = 4, columns: Int = 2) -> URL {
+    var parts: [(String, Data)] = [], kinds = [("/xl/workbook.xml", "spreadsheetml.sheet.main")]
+    var listed = "", tied: [(String, String, String, Bool)] = []
+    for (index, plain) in names.enumerated() {
+        let name = plain.replacingOccurrences(of: "&", with: "&amp;")
+        var data = ""
+        for row in 0..<rows {
+            data += "<row r=\"\(row + 1)\">"
+            for column in 0..<columns {
+                let place = "\(columnName(column))\(row + 1)"
+                if row == 0 { data += "<c r=\"\(place)\" t=\"inlineStr\"><is><t>\(name) \(columnName(column))</t></is></c>" }
+                else if column == 0 { data += "<c r=\"\(place)\" t=\"inlineStr\"><is><t>Row-\(row + 1)</t></is></c>" }
+                else { data += "<c r=\"\(place)\"><v>\((row + 1) * 1000 + column)</v></c>" }
+            }
+            data += "</row>"
+        }
+        parts.append(("xl/worksheets/sheet\(index + 1).xml", Data((officeTop + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>\(data)</sheetData></worksheet>").utf8)))
+        kinds.append(("/xl/worksheets/sheet\(index + 1).xml", "spreadsheetml.worksheet"))
+        listed += "<sheet name=\"\(name)\" sheetId=\"\(index + 1)\" r:id=\"rId\(index + 1)\"/>"
+        tied.append(("rId\(index + 1)", "worksheet", "worksheets/sheet\(index + 1).xml", false))
+    }
+    parts += [
+        ("[Content_Types].xml", officeTypes(kinds)),
+        ("_rels/.rels", officeRels([("rId1", "officeDocument", "xl/workbook.xml", false)])),
+        ("xl/workbook.xml", Data((officeTop + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"\(officeTies)\"><sheets>\(listed)</sheets></workbook>").utf8)),
+        ("xl/_rels/workbook.xml.rels", officeRels(tied)),
+    ]
+    return office(name, parts)
+}
+
+/// How long work took, in thousandths of a second.
+private func timed<Made>(_ work: () -> Made) -> (made: Made, took: Int) {
+    let began = Date()
+    let made = work()
+    return (made, Int((Date().timeIntervalSince(began) * 1000).rounded()))
+}
+
+// MARK: Word, PowerPoint and Excel
+
+private func checkOffice() {
+    section("Word, PowerPoint and Excel to PDF")
+    let tool = DocumentsToPDF()
+    let names = ["a.docx", "a.doc", "a.pptx", "a.ppt", "a.xlsx", "a.xls"].map { URL(fileURLWithPath: "/tmp/" + $0) }
+    check(names.allSatisfy { $0.isOne(of: tool.accepts) } && names.map { Office.kind(of: $0) } == [.word, .word, .slides, .slides, .sheets, .sheets] && Office.kind(of: URL(fileURLWithPath: "/tmp/a.rtf")) == nil && Office.kind(of: URL(fileURLWithPath: "/tmp/A.PPTX")) == .slides, "Documents to PDF takes .docx .doc .pptx .ppt .xlsx .xls, and knows which is which")
+    check(tool.info.summary == "Save Word, PowerPoint, Excel and text files as PDF." && ["powerpoint", "excel", "pptx", "xlsx"].allSatisfy { tool.info.words.contains($0) }, "its summary and search words say so")
+    let before = leftovers()
+
+    // What a Word file says about its links and its page breaks, read from the file itself.
+    let notes = wordFile("notes.docx"), kept = Kept([notes])
+    let said = WordNotes(notes)
+    check(said?.links == [.init(address: "https://example.com/report", words: "the full report"), .init(address: "https://example.org/field?a=1&b=2", words: "the field link"), .init(address: "https://example.org/outer", words: "page 7 of it")], "the links of a Word file are read from it, with the words each is on: \(said?.links.map { "\($0.words)>\($0.address)" } ?? [])")
+    check(said?.pictures.map { "\($0.number)>\($0.address)" } == ["1>https://example.com/picture"] && said?.drawings == 2 && said?.breaks == ["before"], "and its link on a picture, how many pictures it has, and its page break")
+    func field(_ text: String) -> String { WordNotes.address(field: text) ?? "none" }
+    check(field(" HYPERLINK \"https://example.com/a b\" \\o \"A tip\" \\t \"_blank\" ") == "https://example.com/a b" && field("HYPERLINK https://example.com/bare") == "https://example.com/bare" && field(" hyperlink \"https://example.com/doc\" \\l \"part2\"") == "https://example.com/doc#part2" && field(" HYPERLINK \\l \"inside\" ") == "#inside" && field(" PAGE ") == "none" && field("") == "none", "a link written as a field gives its address, without its tip, and with the place it names: \(field(" HYPERLINK \"https://example.com/doc\" \\l \"part2\""))")
+    check(WordNotes(Fixture.text("office/plain.docx", "not a zip")) == nil && WordNotes(Fixture.pdf("office/not-word.pdf", pages: 1)) == nil, "a file that is not a Word file of the newer kind has nothing read from it")
+
+    // Word.
+    let word = timed { live(tool, [notes]).first }
+    let made = word.made, text = words(made?.file)
+    print("     notes.docx took \(word.took) ms (the first, which starts the web view)")
+    check(made?.failed == false && made?.note == "2 pages" && made?.file?.lastPathComponent == "notes.pdf" && pageSizes(made?.file) == ["595x842", "595x842"], "a Word file becomes a PDF on A4, and its page break starts a new page: \(made?.note ?? "")")
+    check(text.first?.hasPrefix("Quarterly Notes\nSales rose. See the full report, the field link or page 7 of it. Caf\u{E9} & cr\u{E8}me.") == true && text.last == "After the page break.\nThe end.", "its words are all there, in order, on the right pages: \(text.first?.replacingOccurrences(of: "\n", with: " | ").prefix(100) ?? "")")
+    check(text.first?.contains("Region Sales\nNorth 1200") == true, "the cells of its table are there, side by side")
+    let sheet = shown(made?.file), green = patch(sheet, red: 26, green: 153, blue: 51), pink = patch(sheet, red: 204, green: 26, blue: 179)
+    print("     the green picture is at \(green.map { "\($0.left),\($0.top) to \($0.right),\($0.bottom)" } ?? "nowhere"), the pink one at \(pink.map { "\($0.left),\($0.top) to \($0.right),\($0.bottom)" } ?? "nowhere")")
+    func size(_ box: (left: Int, top: Int, right: Int, bottom: Int)?) -> String { box.map { "\($0.right - $0.left + 1)x\($0.bottom - $0.top + 1)" } ?? "none" }
+    check(Set(inside(made?.file).map { "\($0.width)x\($0.height)" }) == ["240x120"] && inside(made?.file).count == 2 && sized(green, 216, 108) && sized(pink, 216, 108) && green?.left == 72, "both its pictures are in the PDF, each three inches by an inch and a half at the left margin: \(size(green)) and \(size(pink))")
+    let links = linked(made?.file)
+    check(links.contains("the full report>https://example.com/report") && links.contains("the field link>https://example.org/field?a=1&b=2"), "its links are links, on their own words, and lead where they led, the one written as a field without the tip that Quick Look leaves on its address: \(links)")
+    check(links.filter { $0.hasSuffix(">https://example.org/outer") }.map { $0.components(separatedBy: ">")[0] }.joined(separator: " ") == "page 7 of it", "a link Quick Look drops, a field with another inside it, is put back on its words")
+    let onPink = PDFDocument(url: made?.file ?? notes).flatMap { document in withExtendedLifetime(document) { document.page(at: 0)?.annotations.first { $0.url?.absoluteString == "https://example.com/picture" }?.bounds } }
+    check(onPink.map { box in pink.map { abs(Int(box.minX) - $0.left) <= 2 && abs(Int(box.width) - 216) <= 4 && abs(Int(842 - box.maxY) - $0.top) <= 6 } ?? false } == true && webLinks(made?.file).count == 4 && webLinks(made?.file, page: 1).isEmpty, "and the picture that was a link, which Quick Look also drops, is one again: \(onPink.map { "\(Int($0.minX)),\(Int(842 - $0.maxY)) \(Int($0.width))x\(Int($0.height))" } ?? "none")")
+    check(title(made?.file) == "notes" && everything(made?.file?.deletingLastPathComponent()) == ["notes.pdf"] && leftovers() == before, "the PDF is called after the file, and nothing is left behind in the output folder or among the temporary files but the PDF")
+
+    // Paper and margins, and a long document.
+    let long = wordFile("long.docx", paragraphs: 150)
+    let lettered = live(tool, [long], ["paper": "letter", "margin": "wide"]).first, narrow = live(tool, [long], ["margin": "narrow"]).first
+    let box = shown(lettered?.file, page: 3)?.ink, all = words(lettered?.file).joined(separator: "\n")
+    check(Set(pageSizes(lettered?.file)) == ["612x792"] && box.map { $0.left >= 108 && $0.left < 112 && $0.top >= 108 && $0.right <= 504 && $0.bottom <= 684 } == true, "the paper and margins asked for are used for a Word file: Letter, with an inch and a half clear on every side: \(box.map { "\($0.left),\($0.top) to \($0.right),\($0.bottom)" } ?? "none")")
+    check((1...150).allSatisfy { all.contains("Paragraph \($0) of a long document") } && all.hasSuffix("The end.") && words(lettered?.file).count > words(narrow?.file).count && words(narrow?.file).count > 2, "a long Word file runs over many pages with every paragraph there, and over more with wider margins: \(words(narrow?.file).count) and \(words(lettered?.file).count)")
+
+    // A Word file of the older kind, and page breaks in both kinds as macOS itself writes them.
+    let broken = NSMutableAttributedString(string: "Before the break.\n\u{0C}After the break.\n", attributes: [.font: NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14)])
+    var pages: [String] = []
+    for (name, type) in [("break.docx", NSAttributedString.DocumentType.officeOpenXML), ("break.doc", .docFormat)] {
+        let file = Fixture.folder.appendingPathComponent("office/" + name)
+        try? broken.data(from: NSRange(location: 0, length: broken.length), documentAttributes: [.documentType: type]).write(to: file)
+        pages.append(words(live(tool, [file]).first?.file).joined(separator: " / "))
+    }
+    check(pages == ["Before the break. / After the break.", "Before the break. / After the break."], "a page break written by macOS itself starts a new page, in the newer kind of Word file and in the older: \(pages)")
+
+    // PowerPoint.
+    let deck = slidesFile("deck.pptx"), wideDeck = slidesFile("wide.pptx", slides: 2, wide: true)
+    let show = timed { live(tool, [deck], ["paper": "letter", "margin": "wide"]).first }
+    let slides = show.made
+    print("     deck.pptx took \(show.took) ms")
+    check(slides?.note == "3 pages" && pageSizes(slides?.file) == ["720x540", "720x540", "720x540"] && words(slides?.file) == ["Slide 1 title\nWords on slide 1. A slide link", "Slide 2 title\nWords on slide 2.", "Slide 3 title\nWords on slide 3."], "three slides give three pages, each the shape of a slide whatever paper is asked for, with the slide's words: \(pageSizes(slides?.file))")
+    let first = shown(slides?.file), second = shown(slides?.file, page: 2), spot = patch(first, red: 26, green: 153, blue: 51)
+    check(spot.map { abs($0.left - 54) <= 1 && abs($0.top - 252) <= 1 && abs($0.right - 269) <= 1 && abs($0.bottom - 359) <= 1 } == true && patch(second, red: 26, green: 153, blue: 51) == nil, "the picture on the first slide is where it was put, at its size, and on no other slide: \(spot.map { "\($0.left),\($0.top) to \($0.right),\($0.bottom)" } ?? "none")")
+    check([first?.at(2, 2), first?.at(717, 537), second?.at(360, 500)].allSatisfy { $0.map { abs($0[0] - 255) < 6 && abs($0[1] - 244) < 6 && abs($0[2] - 214) < 8 } == true }, "the slides' background colour covers each page to its corners: \(first?.at(2, 2) ?? [])")
+    check(linked(slides?.file) == ["A slide link>https://example.com/slides"] && fonts(slides?.file).first.map { $0.contains("Bold") && $0.hasSuffix(" 40") } == true, "the link on the slide is a link, and its title is 40 points and bold as it was made: \(fonts(slides?.file).first ?? "")")
+    let wider = live(tool, [wideDeck]).first
+    check(pageSizes(wider?.file) == ["960x540", "960x540"], "slides of 16 by 9 give pages of 16 by 9: \(pageSizes(wider?.file))")
+
+    // Excel.
+    let small = sheetsFile("sales.xlsx"), tall = sheetsFile("long.xlsx", rows: 200, columns: 4), two = sheetsFile("two.xlsx", sheets: ["First", "Second & last"], rows: 6, columns: 3)
+    let book = timed { live(tool, [small]).first }
+    let cells = book.made
+    print("     sales.xlsx took \(book.took) ms")
+    check(cells?.note == "1 page" && pageSizes(cells?.file) == ["595x842"] && words(cells?.file) == ["Sales A Sales B\nRow-2 2001\nRow-3 3001\nRow-4 4001"], "a small sheet is one upright page with its cells in rows: \(words(cells?.file).first?.replacingOccurrences(of: "\n", with: " | ") ?? "")")
+    let grid = shown(cells?.file, dots: 144), ink = shown(cells?.file)?.ink
+    check(shows(grid, red: 210, green: 210, blue: 223) && fonts(cells?.file).first?.hasSuffix(" 12") == true && ink.map { $0.left >= 72 && $0.left < 78 && $0.top >= 72 && $0.top < 82 } == true, "at its own size, 12 point, from the top left margin, with the grid between its cells: \(fonts(cells?.file).first?.components(separatedBy: "=").last ?? "") at \(ink.map { "\($0.left),\($0.top)" } ?? "")")
+    // The words of a page are not always read back row by row, so each row is looked for by its cells:
+    // all four must be on the same page.
+    let rows = live(tool, [tall]).first, each = words(rows?.file).map { Set($0.split(whereSeparator: \.isWhitespace).map(String.init)) }
+    let whole = (2...200).allSatisfy { row in each.filter { $0.contains("Row-\(row)") }.count == 1 && each.contains { $0.isSuperset(of: ["Row-\(row)", "\(row)001", "\(row)002", "\(row)003"]) } }
+    check(each.count >= 4 && whole && each.allSatisfy { !$0.isEmpty } && Set(pageSizes(rows?.file)) == ["595x842"], "a long sheet runs over several pages, with every row there and none cut in two: \(each.count) pages")
+    let pair = live(tool, [two]).first
+    check(pair?.note == "2 pages" && words(pair?.file).map { $0.prefix(7) } == ["First A", "Second "] && outline(pair?.file) == ["First>1", "Second & last>2"] && title(pair?.file) == "two", "each sheet of a workbook starts a page of its own, and the PDF's contents list names the sheets: \(outline(pair?.file))")
+    // Eight columns are a little too wide for an upright page, twelve too wide to shrink that far,
+    // and thirty too wide for one page even on its side.
+    func heads(_ file: URL?, _ page: Int) -> [String] {
+        let text = words(file).dropFirst(page).first ?? "", parts = text.components(separatedBy: "Sales ").dropFirst()
+        return parts.map { String($0.prefix { $0.isLetter }) }.sorted { ($0.count, $0) < ($1.count, $1) }
+    }
+    func named(_ range: ClosedRange<Int>) -> [String] { range.map { columnName($0) } }
+    let eight = live(tool, [sheetsFile("eight.xlsx", rows: 5, columns: 8)]).first, eightInk = shown(eight?.file)?.ink
+    let face = fonts(eight?.file).first.flatMap { Int($0.components(separatedBy: " ").last ?? "") } ?? 0
+    check(pageSizes(eight?.file) == ["595x842"] && heads(eight?.file, 0) == named(0...7) && (9...11).contains(face) && eightInk.map { $0.right <= 523 && $0.right > 500 } == true, "a sheet a little too wide is shrunk to fit an upright page: \(face) point, reaching \(eightInk?.right ?? 0) of 523")
+    let twelve = live(tool, [sheetsFile("twelve.xlsx", rows: 5, columns: 12)]).first, twelveInk = shown(twelve?.file)?.ink
+    check(pageSizes(twelve?.file) == ["842x595"] && heads(twelve?.file, 0) == named(0...11) && twelveInk.map { $0.right <= 770 && $0.left >= 72 } == true, "a wider one is laid on a page turned on its side: \(pageSizes(twelve?.file)) reaching \(twelveInk?.right ?? 0)")
+    let thirty = live(tool, [sheetsFile("thirty.xlsx", rows: 9, columns: 30)]).first, parts = words(thirty?.file)
+    check(pageSizes(thirty?.file) == ["842x595", "842x595"] && heads(thirty?.file, 0) == named(0...14) && heads(thirty?.file, 1) == named(15...29) && (2...9).allSatisfy { row in (1...14).allSatisfy { parts.first?.contains("\(row * 1000 + $0)") == true } && (15...29).allSatisfy { parts.last?.contains("\(row * 1000 + $0)") == true } } && parts.first?.contains("Row-9") == true, "a sheet too wide even for that is cut into two pages across, half its columns on each and every row on both: \(heads(thirty?.file, 0).joined()) and \(heads(thirty?.file, 1).joined())")
+    let lettered2 = live(tool, [sheetsFile("fourteen.xlsx", rows: 5, columns: 14)], ["paper": "letter", "margin": "narrow"]).first
+    check(pageSizes(lettered2?.file) == ["792x612"] && shown(lettered2?.file)?.ink.map { $0.left >= 36 && $0.left < 42 && $0.top >= 36 && $0.top < 46 && $0.right <= 756 } == true, "the paper and margins asked for are used for a sheet: Letter on its side, half an inch clear: \(pageSizes(lettered2?.file))")
+    let bare = live(tool, [sheetsFile("empty.xlsx", rows: 0)]).first
+    check(bare?.failed == true && bare?.note == "empty.xlsx has nothing on its sheets.", "a workbook with nothing in it is refused in plain words: \(bare?.note ?? "")")
+
+    // Failures, stopping, and many at once.
+    let fakes = [Fixture.text("office/fake.pptx", "this is not a PowerPoint file"), Fixture.text("office/fake.xlsx", "nor is this an Excel file"), Fixture.text("office/fake.doc", "nor this a Word file")]
+    let refused = watched(tool, fakes + [small])
+    check(refused.made?.count == 4 && refused.made?.prefix(3).allSatisfy { $0.failed && $0.note.hasSuffix("could not be read. It may be damaged, or not the kind of document its name says.") } == true && refused.made?.last?.failed == false && everything(refused.folder) == ["sales.pdf"], "files that are not what their names say fail by themselves, in plain words, and the rest are done: \(refused.made?.first?.note ?? "")")
+    check(refused.reports.last == 1 && refused.reports == refused.reports.sorted() && refused.reports.count > 6, "the bar moves forward as it goes, on the main thread too: \(refused.reports.count) reports")
+    let halted = watched(tool, [tall, deck], stopAfter: 4)
+    check(halted.error is Stopped && everything(halted.folder).isEmpty && leftovers() == before, "stopped part way, it leaves nothing behind, in the output folder or among the temporary files")
+    let dozen = (1...4).flatMap { [wordFile("crowd-\($0).docx", paragraphs: $0 * 20), slidesFile("crowd-\($0).pptx", slides: $0 + 1), sheetsFile("crowd-\($0).xlsx", rows: $0 * 30, columns: $0 * 5)] }
+    let crowd = timed { live(tool, dozen) }
+    var same = crowd.made.count == 12, slowest = 0
+    for (number, output) in crowd.made.enumerated() where same {
+        let alone = timed { live(tool, [dozen[number]]).first }
+        slowest = max(slowest, alone.took)
+        same = !output.failed && output.note == alone.made?.note && words(output.file) == words(alone.made?.file) && !words(output.file).joined().isEmpty
+            && (shown(output.file)?.distance(to: shown(alone.made?.file)) ?? 255) == 0
+    }
+    print("     a dozen Office files at once took \(crowd.took) ms; alone, the slowest of them took \(slowest) ms")
+    check(same, "a dozen Word, PowerPoint and Excel files converted at once each come out as they do alone")
+    check(kept.same && leftovers() == before, "the originals are left alone, and no temporary file is left over")
+}
+
+// MARK: Web pages
+
+private func checkWebPages() {
+    section("Web pages to PDF")
+    func address(_ typed: String) -> String { WebPDF.address(typed)?.absoluteString ?? "none" }
+    check(address("example.com") == "https://example.com" && address("  https://example.com/a?b=c \n") == "https://example.com/a?b=c" && address("http://example.com/x") == "http://example.com/x" && address("example.com:8443/x") == "https://example.com:8443/x" && address("EXAMPLE.com/Page") == "https://EXAMPLE.com/Page", "an address typed without its start is given a safe one, and a whole address is kept as it is: \(address("example.com"))")
+    check(address("localhost:8080/page") == "http://localhost:8080/page" && address("127.0.0.1:8080") == "http://127.0.0.1:8080" && address("/tmp/a page.html") == "file:///tmp/a%20page.html" && address("file:///tmp/page.html") == "file:///tmp/page.html", "a site on this Mac is asked plainly, and a path is taken for a page saved on this Mac")
+    check(["", "   ", "two words", "nonsense", "mailto:someone@example.com", "ftp://example.com/file", "javascript:alert(1)", "https://", "example.com:port"].allSatisfy { address($0) == "none" }, "what is not a web address is not taken for one")
+    let anywhere = URL(string: "https://www.example.com/a/b")!
+    check(WebPDF.name(title: "The Local Page: a test / of names", of: anywhere) == "The Local Page- a test - of names" && WebPDF.name(title: " \n ", of: anywhere) == "example.com" && WebPDF.name(title: "", of: URL(fileURLWithPath: "/tmp/my page.html")) == "my page" && WebPDF.name(title: "Two\nlines   here", of: anywhere) == "Two lines here" && WebPDF.name(title: String(repeating: "long ", count: 60), of: anywhere).count <= 80, "a PDF is named after its page's title, made fit for a file name, or after the site when the page has none")
+
+    guard let site = LocalSite(), let gone = LocalSite() else { return check(false, "a site on this Mac could be started for the checks") }
+    let base = "http://127.0.0.1:\(site.port)", nowhere = "http://127.0.0.1:\(gone.port)/"
+    gone.stop()
+    site.serve("/pic.png", .init(type: "image/png", body: flatPNG(240, 120, red: 0.1, green: 0.6, blue: 0.2)))
+    site.serve("/late.png", .init(type: "image/png", body: flatPNG(100, 50, red: 0.8, green: 0.1, blue: 0.7)))
+    site.serve("/style.css", .init(type: "text/css", body: Data("body { margin: 0; font: 15px Helvetica; } h1 { color: #0000cc; }".utf8)))
+    var paragraphs = ""
+    for number in 1...120 { paragraphs += "<p>Paragraph \(number) of the page on this Mac, with words enough to fill a line of it.</p>" }
+    site.serve("/page.html", .init(body: Data("<!doctype html><html><head><meta charset=\"utf-8\"><title>The Local Page: a test / of names</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><h1>Local heading</h1><p>Words with a <a href=\"https://example.com/far\">far link</a> and a <a href=\"/other.html\">near link</a>.</p><img src=\"/pic.png\" width=\"240\" height=\"120\">\(paragraphs)<img loading=\"lazy\" src=\"/late.png\" width=\"100\" height=\"50\"><p id=\"made\">Scripts: none ran.</p><script>document.getElementById('made').textContent = 'Scripts: one ran.';</script></body></html>".utf8)))
+    site.serve("/moved", .init(status: 302, extra: "Location: /page.html\r\n"))
+    site.serve("/slow", .init(silent: true))
+    site.serve("/hold.png", .init(silent: true))
+    site.serve("/stuck.html", .init(body: Data("<html><head><title>Stuck</title></head><body><p>Words that came.</p><img src=\"/hold.png\"></body></html>".utf8)))
+    site.serve("/file.zip", .init(type: "application/zip", body: Data([0x50, 0x4B, 5, 6] + [UInt8](repeating: 0, count: 18))))
+    site.serve("/paper.pdf", .init(type: "application/pdf", body: (try? Data(contentsOf: Fixture.pdf("web-served.pdf", pages: 1))) ?? Data()))
+    site.serve("/broken", .init(body: Data("It broke.".utf8), status: 500))
+    site.serve("/untitled.html", .init(body: Data("<html><body><p>No title here.</p></body></html>".utf8)))
+    let folder = scratch.appendingPathComponent("out/web-pages", isDirectory: true), before = leftovers()
+    func page(_ path: String) -> URL { URL(string: base + path) ?? anywhere }
+    func save(_ address: URL, paper: String = "a4", margin: String = "normal", limit: TimeInterval = 30) -> (saved: WebPDF.Saved?, said: String) {
+        do { return (try WebPDF.save(page: address, into: folder, paper: paper, margin: margin, limit: limit), "") } catch { return (nil, error.localizedDescription) }
+    }
+
+    // A page from the site, loaded and printed on the main thread.
+    let first = timed { save(page("/page.html")) }
+    let saved = first.made.saved, text = words(saved?.file)
+    print("     the first page took \(first.took) ms; the site was asked for \(site.asked)")
+    check(saved?.file.lastPathComponent == "The Local Page- a test - of names.pdf" && saved?.title == "The Local Page: a test / of names" && title(saved?.file) == saved?.title && everything(folder) == ["The Local Page- a test - of names.pdf"], "a page from a site is saved as a PDF named after its title, which the PDF also carries inside: \(saved?.file.lastPathComponent ?? first.made.said)")
+    check((saved?.pages ?? 0) > 3 && saved?.pages == text.count && Set(pageSizes(saved?.file)) == ["595x842"] && text.first?.hasPrefix("Local heading\nWords with a far link and a near link.") == true && (1...120).allSatisfy { text.joined(separator: "\n").contains("Paragraph \($0) of the page") }, "it has real pages, A4, as many as its words need, and every paragraph: \(saved?.pages ?? 0) pages")
+    check(text.last?.hasSuffix("Scripts: one ran.") == true && Set(site.asked) == ["/page.html", "/style.css", "/pic.png", "/late.png"], "the page's own script ran and its stylesheet and pictures were fetched, as in a browser, the picture it was putting off included")
+    let top = shown(saved?.file), spot = patch(top, red: 26, green: 153, blue: 51), end = patch(shown(saved?.file, page: text.count), red: 204, green: 26, blue: 179)
+    func size(_ box: (left: Int, top: Int, right: Int, bottom: Int)?) -> String { box.map { "\($0.right - $0.left + 1)x\($0.bottom - $0.top + 1)" } ?? "none" }
+    check(sized(spot, 192, 96) && spot?.left == 72 && sized(end, 80, 40) && shows(shown(saved?.file, dots: 216), red: 0, green: 0, blue: 204) && fonts(saved?.file).contains { $0.hasSuffix("Helvetica 12") }, "its pictures are in the PDF and its styles are used, at four fifths of their size on screen, as a browser prints: pictures \(size(spot)) and \(size(end))")
+    check(linked(saved?.file) == ["far link>https://example.com/far", "near link>\(base)/other.html"], "its links are links in the PDF, on their own words, the one to a page beside it made whole: \(linked(saved?.file))")
+    let again = timed { save(page("/page.html"), paper: "letter", margin: "wide") }
+    let inked = shown(again.made.saved?.file, page: 2)?.ink
+    print("     the same page again took \(again.took) ms")
+    check(again.made.saved?.file.lastPathComponent == "The Local Page- a test - of names 2.pdf" && Set(pageSizes(again.made.saved?.file)) == ["612x792"] && inked.map { $0.left >= 108 && $0.top >= 108 && $0.right <= 504 && $0.bottom <= 684 } == true && (again.made.saved?.pages ?? 0) > (saved?.pages ?? 0), "saved again on Letter with wide margins, it gets a name of its own, that paper, those margins and more pages: \(inked.map { "\($0.left),\($0.top) to \($0.right),\($0.bottom)" } ?? "none")")
+    let moved = save(page("/moved")).saved, untitled = save(page("/untitled.html")).saved
+    check(moved?.title == saved?.title && moved?.pages == saved?.pages && untitled?.file.lastPathComponent == "127.0.0.1.pdf" && words(untitled?.file) == ["No title here."], "an address that sends the caller on to another is followed, and a page with no title is named after its site")
+
+    // Pages that do not load.
+    let listed = everything(folder)
+    let missing = save(page("/nothing-here")), broken = save(page("/broken")), download = save(page("/file.zip")), paper = save(page("/paper.pdf")), silent = timed { save(page("/slow"), limit: 2) }, dead = save(URL(string: nowhere) ?? anywhere)
+    check(missing.said == "There is no page at that address." && broken.said == "The site would not give the page (it answered 500)." && download.said == "That address is a file to download, not a page." && paper.said == "That address is a PDF already.", "a page that is not there, a site that fails, a download and a PDF are each refused in plain words: \(missing.said)")
+    check(silent.made.said == "127.0.0.1 took too long to answer." && (1900...3500).contains(silent.took) && dead.said == "127.0.0.1 did not answer.", "a site that never answers is given up on at the time limit, here two seconds, and one that is not there fails at once: \(silent.took) ms, \(dead.said)")
+    let stuck = timed { save(page("/stuck.html"), limit: 2) }
+    check(words(stuck.made.saved?.file) == ["Words that came."] && stuck.took < 6000, "a page that has come but is still waiting for one picture at the time limit is saved as far as it got: \(stuck.took) ms")
+    check(everything(folder) == (listed + ["Stuck.pdf"]).sorted() && leftovers() == before, "none of the failures left anything behind")
+
+    // A page that is a file on this Mac: only the files beside it, and no scripts.
+    let home = Fixture.folder.appendingPathComponent("web", isDirectory: true)
+    try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    try? flatPNG(240, 120, red: 0.1, green: 0.6, blue: 0.2).write(to: home.appendingPathComponent("green.png"))
+    let local = Fixture.text("web/local.html", "<html><head><meta charset=\"utf-8\"><title>A file page</title><link rel=\"stylesheet\" href=\"\(base)/style.css\"><script src=\"\(base)/code.js\"></script></head><body><h1>File heading</h1><p>Words with a <a href=\"https://example.com/far\">far link</a>.</p><img src=\"green.png\" width=\"240\" height=\"120\"><img src=\"\(base)/pic.png\" width=\"50\" height=\"50\"><iframe src=\"\(base)/page.html\"></iframe><p id=\"made\">Scripts: none ran.</p><script>document.getElementById('made').textContent = 'Scripts: one ran.'; fetch('\(base)/fetched');</script></body></html>")
+    let asked = site.asked.count
+    let filed = save(local).saved
+    check(filed?.file.lastPathComponent == "A file page.pdf" && words(filed?.file) == ["File heading\nWords with a far link.\nScripts: none ran."] && sized(patch(shown(filed?.file), red: 26, green: 153, blue: 51), 192, 96) && webLinks(filed?.file) == ["https://example.com/far"], "a page that is a file on this Mac is saved too, with the picture beside it and its link: \(words(filed?.file))")
+    check(site.asked.count == asked, "and it is given nothing from any network, though it asks for a stylesheet, a script, a picture, a frame and more: \(site.asked.count - asked) requests")
+    check(save(home.appendingPathComponent("not-there.html")).said == "not-there.html is not there.", "a file that is not there is refused in plain words")
+
+    // The engine itself: its script, a very wide page, stopping, and many at once away from the main thread.
+    func made(_ source: URL, script: String? = nil, to name: String) -> URL? {
+        let place = folder.appendingPathComponent(name)
+        let request = WebPDF.Request(source: source, reach: .folder(source.deletingLastPathComponent()), paper: CGSize(width: 595, height: 842), margin: 72, script: script)
+        return (try? WebPDF.save(request, to: place)) == nil ? nil : place
+    }
+    let scripted = made(local, script: "document.querySelector('h1').textContent = 'Changed by the script'; return [300, 400, 10];", to: "scripted.pdf")
+    check(pageSizes(scripted) == ["300x400"] && words(scripted).first?.hasPrefix("Changed by the script") == true && shown(scripted)?.ink.map { $0.left >= 10 && $0.left < 20 } == true, "a script given with the request runs in the page before it is printed, and can ask for other paper: \(pageSizes(scripted))")
+    let wide = Fixture.text("web/wide.html", "<html><body><h1>Wide heading</h1><div style=\"width:3000px;height:40px;background:#cc0000\">A very wide bar</div><p>Words after.</p></body></html>")
+    let cut = made(wide, to: "wide.pdf")
+    check(words(cut) == ["Wide heading\nA very wide bar\nWords after."], "a short page with something very wide on it, which a browser prints as an empty sheet, comes out with its words: \(words(cut))")
+    var polls = 0
+    let standing = everything(folder)
+    let stopped = Result { try WebPDF.save(page: page("/page.html"), into: folder, stopped: { polls += 1; return polls > 1 }) }
+    let never = Result { try WebPDF.save(page: page("/slow"), into: folder, stopped: { true }) }
+    check({ if case .failure(let error) = stopped { return error is Stopped }; return false }() && { if case .failure(let error) = never { return error is Stopped }; return false }() && everything(folder) == standing && leftovers() == before, "stopped while it loads, it stops, and leaves nothing behind")
+    let lanes = timed {
+        away { () -> [WebPDF.Saved?] in
+            let lock = NSLock()
+            var all = [WebPDF.Saved?](repeating: nil, count: 6)
+            DispatchQueue.concurrentPerform(iterations: 6) { index in
+                let one = try? WebPDF.save(page: page("/page.html"), into: folder)
+                lock.lock()
+                all[index] = one
+                lock.unlock()
+            }
+            return all
+        } ?? []
+    }
+    print("     six pages at once, away from the main thread, took \(lanes.took) ms")
+    check(lanes.made.count == 6 && lanes.made.allSatisfy { $0?.pages == saved?.pages && words($0?.file) == text } && Set(lanes.made.compactMap { $0?.file.lastPathComponent }).count == 6, "six pages loaded at once away from the main thread, as the app does it, each come out whole under a name of its own")
+    check(everything(folder).allSatisfy { $0.hasSuffix(".pdf") } && leftovers() == before, "nothing is in the folder but PDFs, and no temporary file is left over")
+    site.stop()
 }

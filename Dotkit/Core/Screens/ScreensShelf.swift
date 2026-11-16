@@ -15,6 +15,7 @@ enum ScreensShelf {
             id: "sign-pdf", name: "Sign PDF", summary: "Put your signature on a PDF: drawn, typed or from a photo.",
             group: .pdf, symbol: "pencil.line", words: ["signature", "sign", "autograph", "contract", "form", "initials"]
         )),
+        ScreenTool(info: ToolInfo(id: "web-page-to-pdf", name: "Web Page to PDF", summary: "Save a web page as a PDF with real pages.", group: .pdf, symbol: "safari", words: ["website", "site", "url", "link", "address", "html", "browser", "article", "print", "internet"])),
         ScreenTool(info: ToolInfo(
             id: "qr-code", name: "QR Code", summary: "Make a QR code, or read one from a picture.",
             group: .files, symbol: "qrcode", words: ["barcode", "scan", "wifi", "link"]

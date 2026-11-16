@@ -1,30 +1,36 @@
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
-import WebKit
 
-/// Saves written documents as PDF: Word (.docx, .doc), RTF, RTFD, OpenDocument text (.odt), plain text,
-/// Markdown and web pages (.html). The words are set on real pages with margins, as many as they need.
-/// Fonts, bold and italic, sizes, colours, lists and tables are kept as well as macOS reads them, and
-/// so are the pictures and links of RTFD, Markdown and web pages. macOS does not read the pictures or
-/// the links in a Word file (the linked words stay, as plain words), nor what a Word or OpenDocument
-/// file says about its own paper, headers, footers, footnotes and columns. Nothing is ever fetched
-/// from the internet: a picture in a web page that is not on this Mac is left out.
+/// Saves documents as PDF: Word (.docx, .doc), PowerPoint (.pptx, .ppt), Excel (.xlsx, .xls), RTF, RTFD,
+/// OpenDocument text (.odt), plain text, Markdown and web pages (.html).
+///
+/// Word, PowerPoint and Excel files are read by macOS's own Office reader (see `Office`), with their
+/// pictures, links, tables and colours: a Word file on the paper asked for, a PowerPoint file a slide
+/// to a page in the slides' own shape, an Excel file a sheet at a time. A web page is printed as a
+/// browser prints it (see `WebPDF`), laid out as its styles say. The others have their words set on
+/// real pages with margins, as many as they need, with fonts, bold and italic, sizes, colours, lists
+/// and tables kept as well as macOS reads them, and the pictures and links of RTFD and Markdown.
+/// Nothing is ever fetched from the internet: a picture in a web page that is not on this Mac is left
+/// out, and a web page's own scripts do not run.
+///
+/// Not kept from a Word file: footnotes, comments, columns, what it says about its own paper and
+/// margins, and its header and footer on every page (they come once, at the start and the end).
 struct DocumentsToPDF: EachFileTool {
     let info = ToolInfo(
-        id: "documents-to-pdf", name: "Documents to PDF", summary: "Save Word, text and web documents as PDF.",
+        id: "documents-to-pdf", name: "Documents to PDF", summary: "Save Word, PowerPoint, Excel and text files as PDF.",
         group: .pdf, symbol: "doc.text.fill",
-        words: ["word", "docx", "doc", "rtf", "rtfd", "odt", "txt", "markdown", "md", "html", "convert", "export", "print"]
+        words: ["word", "docx", "doc", "powerpoint", "pptx", "ppt", "slides", "excel", "xlsx", "xls", "spreadsheet", "office", "rtf", "rtfd", "odt", "txt", "markdown", "md", "html", "convert", "export", "print"]
     )
-    let accepts: [UTType] = [.rtf, .rtfd, .html, .plainText] + [DocumentsToPDF.word, DocumentsToPDF.oldWord, DocumentsToPDF.open, DocumentsToPDF.markdown].compactMap { UTType($0) }
+    let accepts: [UTType] = [.rtf, .rtfd, .html, .plainText] + Office.types + [DocumentsToPDF.open, DocumentsToPDF.markdown].compactMap { UTType($0) }
     let verb = "Convert"
     let doing = "Converting"
 
-    /// macOS reads web pages on the main thread only. A job started on the main thread itself, with web
-    /// pages in it, therefore takes its files in turn: side by side, the other lanes would wait for a
-    /// main thread that is waiting for them.
+    /// Office files and web pages are laid out by a web view, and web views live on the main thread. A
+    /// job started on the main thread itself, with such files in it, therefore takes its files in turn:
+    /// side by side, the other lanes would wait for a main thread that is waiting for them.
     func lanes(for job: Job) -> Int {
-        Thread.isMainThread && job.inputs.contains(where: DocumentsToPDF.isWeb) ? 1 : 0
+        Thread.isMainThread && job.inputs.contains { DocumentsToPDF.isWeb($0) || Office.kind(of: $0) != nil } ? 1 : 0
     }
 
     let options = [
@@ -53,13 +59,44 @@ struct DocumentsToPDF: EachFileTool {
         var document = input
         let home = input.deletingLastPathComponent()
         if input.lastPathComponent == "TXT.rtf", home.pathExtension.lowercased() == "rtfd" { document = home }
+        let name = document.lastPathComponent, title = document.deletingPathExtension().lastPathComponent
+        guard FileManager.default.fileExists(atPath: document.path) else { throw Problem("\(name) is not there any more.") }
+
+        if let kind = Office.kind(of: document) {
+            let place = job.place(like: document, "pdf")
+            do {
+                let pages = try Office.save(document, as: kind, to: place, paper: paper, margin: margin, title: title, for: job)
+                return Output(source: input, file: place, note: PDFPages.count(pages, "page", "pages"))
+            } catch {
+                try? FileManager.default.removeItem(at: place)
+                job.release(place)
+                if error is Stopped { throw error }
+                // A Word file that could not be done this way is still read the older way below, which
+                // keeps its words and their look but not its pictures.
+                if kind != .word {
+                    throw error is Problem ? error : Problem("\(name) could not be read. It may be damaged, or not the kind of document its name says.")
+                }
+            }
+        }
+
+        if DocumentsToPDF.isWeb(document) {
+            guard document.bytes > 0 else { throw Problem("\(name) is empty.") }
+            let place = job.place(like: document, "pdf")
+            let request = WebPDF.Request(source: document, reach: .folder(document.deletingLastPathComponent()), paper: paper, margin: margin)
+            let made = try WebPDF.save(request, to: place, progress: { job.progress($0) }, stopped: {
+                do { try job.check() } catch { return true }
+                return false
+            })
+            return Output(source: input, file: place, note: PDFPages.count(made.pages, "page", "pages"))
+        }
+
         let words = try DocumentsToPDF.read(document, room: room)
-        guard words.length > 0 else { throw Problem("\(document.lastPathComponent) is empty.") }
+        guard words.length > 0 else { throw Problem("\(name) is empty.") }
         try job.check()
         job.progress(0.3)
         let place = job.place(like: document, "pdf")
         do {
-            let pages = try DocumentsToPDF.write(words, to: place, paper: paper, margin: margin, title: document.deletingPathExtension().lastPathComponent, for: job)
+            let pages = try DocumentsToPDF.write(words, to: place, paper: paper, margin: margin, title: title, for: job)
             return Output(source: input, file: place, note: PDFPages.count(pages, "page", "pages"))
         } catch {
             try? FileManager.default.removeItem(at: place)
@@ -78,9 +115,7 @@ struct DocumentsToPDF: EachFileTool {
         guard FileManager.default.fileExists(atPath: input.path) else { throw Problem("\(name) is not there any more.") }
 
         let words: NSAttributedString
-        if isWeb(input) {
-            words = try web(input)
-        } else if isKind(markdown) || ending == "md" || ending == "markdown" {
+        if isKind(markdown) || ending == "md" || ending == "markdown" {
             words = MarkdownWords.words(try text(input), beside: input.deletingLastPathComponent())
         } else {
             var type: NSAttributedString.DocumentType?
@@ -181,86 +216,6 @@ struct DocumentsToPDF: EachFileTool {
             look[.attachment] = nil
             out.insert(NSAttributedString(string: item.marker + "\t", attributes: look), at: range.location)
         }
-    }
-
-    // MARK: Web pages
-
-    /// Lets a web page have the files beside it and nothing from anywhere else.
-    private final class OnlyThisMac: NSObject, WebResourceLoadDelegate {
-        func webView(
-            _ sender: WebView!, resource identifier: Any!, willSend request: URLRequest!, redirectResponse: URLResponse!,
-            from dataSource: WebDataSource!
-        ) -> URLRequest! {
-            guard let url = request?.url, url.isFileURL || url.scheme == "data" || url.scheme == "about" else { return nil }
-            return request
-        }
-    }
-
-    private static func web(_ input: URL) throws -> NSAttributedString {
-        guard var data = try? Data(contentsOf: input) else { throw Problem("\(input.lastPathComponent) could not be read.") }
-        var options: [NSAttributedString.DocumentReadingOptionKey: Any] = [.baseURL: input, .timeout: 30.0]
-        // A page that does not say how its letters are stored is nearly always UTF-8 today.
-        if String(data: data, encoding: .utf8) != nil { options[.textEncodingName] = "utf-8" }
-        // A picture that is not on this Mac would show as an empty box, so it is taken out. Bytes are
-        // read one letter each, which leaves every other byte of the page as it was.
-        if let page = String(data: data, encoding: .isoLatin1) {
-            let pattern = #"<img\b[^>]*?\bsrc\s*=\s*["']?\s*(?:[a-z][a-z0-9+.-]*:)?//[^>]*>"#
-            let local = #"<img\b[^>]*?\bsrc\s*=\s*["']?\s*file:[^>]*>"#
-            var kept = ""
-            var rest = Substring(page)
-            while let found = rest.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-                kept += rest[..<found.lowerBound]
-                if rest[found].range(of: local, options: [.regularExpression, .caseInsensitive]) != nil { kept += rest[found] }
-                rest = rest[found.upperBound...]
-            }
-            data = (kept + rest).data(using: .isoLatin1) ?? data
-        }
-        // macOS reads web pages on the main thread only.
-        let guardian = OnlyThisMac()
-        options[.webResourceLoadDelegate] = guardian
-        let page = data, how = options
-        let read = try onMain { () -> NSAttributedString? in
-            withExtendedLifetime(guardian) { NSAttributedString(html: page, options: how, documentAttributes: nil) }
-        }
-        guard let read else { throw Problem("\(input.lastPathComponent) could not be read as a web page.") }
-        return read
-    }
-
-    private final class Held<Value>: @unchecked Sendable {
-        let lock = NSLock()
-        var value: Value?
-        var left = false
-    }
-
-    /// Runs `work` on the main thread and gives back what it made. On the main thread already, it just
-    /// runs. From another thread it waits for the main thread, but not for ever: if the main thread is
-    /// busy for a minute, it gives up with a plain reason rather than hang.
-    static func onMain<Value>(_ work: @escaping () throws -> Value) throws -> Value {
-        if Thread.isMainThread { return try work() }
-        let held = Held<Result<Value, Error>>(), done = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async {
-            held.lock.lock()
-            let left = held.left
-            held.lock.unlock()
-            if left { return }
-            let result = Result { try work() }
-            held.lock.lock()
-            held.value = result
-            held.lock.unlock()
-            done.signal()
-        }
-        if done.wait(timeout: .now() + 60) == .timedOut {
-            held.lock.lock()
-            held.left = true
-            let late = held.value
-            held.lock.unlock()
-            guard let late else { throw Problem("The Mac was too busy to read the web page. Try again.") }
-            return try late.get()
-        }
-        held.lock.lock()
-        defer { held.lock.unlock() }
-        guard let result = held.value else { throw Problem("The web page could not be read.") }
-        return try result.get()
     }
 
     // MARK: Pages

@@ -64,6 +64,7 @@ enum Screens {
         case "login-items": LoginItemsScreen()
         case "organise-pages": PagesScreen()
         case "sign-pdf": SignScreen()
+        case "web-page-to-pdf": WebPageScreen()
         case "large-files": LargeFilesScreen()
         case "text-to-speech": SpeakScreen()
         default:
