@@ -13,6 +13,7 @@ struct UnicodeInspector: TextTool {
             "non-breaking", "nbsp", "bom", "byte order mark", "bidi", "emoji", "combining", "control",
         ]
     )
+    let table = true
     let slots = [TextSlot(key: "text", label: "Text", prompt: "Type or paste text to see what is really in it.")]
 
     /// How many lines of characters are listed. A longer text is counted to its end, but only this

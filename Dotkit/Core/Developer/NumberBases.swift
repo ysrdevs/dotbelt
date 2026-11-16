@@ -9,6 +9,7 @@ struct NumberBases: TextTool {
         group: .developer, symbol: "01.square.fill",
         words: ["binary", "hexadecimal", "octal", "decimal", "radix", "convert", "bits", "two's complement", "signed", "ascii", "unicode"]
     )
+    let table = true
     let slots = [TextSlot(key: "text", label: "Numbers", prompt: "Such as 255, 0xFF, 0b1111 or -42. One on each line.")]
     let options = [
         Option(

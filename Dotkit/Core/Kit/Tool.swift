@@ -408,12 +408,15 @@ protocol TextTool: Tool {
     var options: [Option] { get }
     /// Nil when it runs as you type. Otherwise the word on its button, such as "Generate".
     var button: String? { get }
+    /// True when the result is a table: its rows are never broken, and it gets most of the room.
+    var table: Bool { get }
     func run(_ input: [String: String], _ settings: Settings) -> TextResult
 }
 
 extension TextTool {
     var options: [Option] { [] }
     var button: String? { nil }
+    var table: Bool { false }
 }
 
 /// A tool with a screen of its own, found by its id.

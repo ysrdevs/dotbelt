@@ -23,7 +23,7 @@ struct TextToolView: View {
                             self.slot(slot)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: tool.table ? 250 : .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 output(result)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,7 +111,7 @@ struct TextToolView: View {
             .frame(height: 38)
             Editor(
                 text: .constant(result.text), editable: false, marks: result.marks, tint: Color(hex: color),
-                color: result.failed ? NSColor(Ink.bad) : nil
+                color: result.failed ? NSColor(Ink.bad) : nil, wraps: !tool.table || result.failed
             )
         }
         .panel(edge: result.failed ? Ink.bad.opacity(0.4) : Ink.line)
@@ -144,6 +144,8 @@ struct Editor: NSViewRepresentable {
     var marks: [Mark] = []
     var tint: Color
     var color: NSColor? = nil
+    /// False for a table: long lines run on, and the pane scrolls sideways to them.
+    var wraps = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -172,12 +174,26 @@ struct Editor: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
+        Self.lay(view, in: scroll, wraps: wraps)
         return scroll
+    }
+
+    /// Sets whether lines are broken at the pane's edge or run on past it.
+    private static func lay(_ view: NSTextView, in scroll: NSScrollView, wraps: Bool) {
+        guard view.textContainer?.widthTracksTextView != wraps else { return }
+        let far = CGFloat.greatestFiniteMagnitude
+        view.isHorizontallyResizable = !wraps
+        view.textContainer?.widthTracksTextView = wraps
+        view.textContainer?.containerSize = NSSize(width: wraps ? scroll.contentSize.width : far, height: far)
+        view.maxSize = NSSize(width: far, height: far)
+        if wraps { view.setFrameSize(NSSize(width: scroll.contentSize.width, height: view.frame.height)) }
+        scroll.hasHorizontalScroller = !wraps
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? NSTextView else { return }
+        Self.lay(view, in: scroll, wraps: wraps)
         if view.string != text { view.string = text }
         guard !editable, let storage = view.textStorage else { return }
         let all = NSRange(location: 0, length: storage.length)
