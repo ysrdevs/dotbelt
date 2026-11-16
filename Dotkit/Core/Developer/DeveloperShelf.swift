@@ -6,5 +6,6 @@ enum DeveloperShelf {
     static let tools: [Tool] = [
         JSONFormatter(), XMLFormatter(), DiffChecker(), Base64(), URLEncoder(), RegexTester(), JWTDecoder(), TimestampConverter(),
         HashGenerator(), PasswordGenerator(), UUIDGenerator(), CSVJSON(), YAMLJSON(), PlistJSON(), NumberBases(), CronExplainer(), CleanLinks(),
+        LoremIpsum(), UnicodeInspector(),
     ]
 }

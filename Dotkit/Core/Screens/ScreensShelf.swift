@@ -39,6 +39,8 @@ enum ScreensShelf {
             id: "speed-test", name: "Speed Test", summary: "Measure download, upload and delay with Apple's test.",
             group: .mac, symbol: "speedometer", words: ["internet", "network", "wifi", "bandwidth", "mbps", "ping"]
         )),
+        ScreenTool(info: Disks.info),
+        ScreenTool(info: DiskSpeed.info),
         ScreenTool(info: Keys.info),
         ScreenTool(info: Patterns.info),
         ScreenTool(info: Levels.info),

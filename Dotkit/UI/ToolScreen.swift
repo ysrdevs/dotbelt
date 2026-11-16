@@ -54,6 +54,8 @@ enum Screens {
         case "find-duplicates": DuplicatesScreen()
         case "keep-awake": AwakeScreen()
         case "speed-test": SpeedScreen()
+        case "eject-disks": DisksScreen()
+        case "disk-speed": DiskSpeedScreen()
         case "record-screen": RecordScreen()
         case "keyboard-test": KeyboardScreen()
         case "display-test": DisplayScreen()

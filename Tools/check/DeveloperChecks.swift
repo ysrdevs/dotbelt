@@ -656,6 +656,8 @@ func checkDeveloper() {
     checkCronExplainer()
     checkYAMLJSON()
     checkByChance()
+    checkLoremIpsum()
+    checkUnicodeInspector()
 }
 
 private func checkNumberBases() {
@@ -1952,4 +1954,286 @@ private func hasRepeatedKey(_ json: String) -> Bool {
         }
     }
     return repeated(value)
+}
+
+// MARK: Lorem Ipsum
+
+private func checkLoremIpsum() {
+    let tool = LoremIpsum()
+    func make(_ changes: [String: String] = [:], seed: UInt64 = 7) -> TextResult {
+        var source = Seeded(state: seed)
+        return tool.run(Settings(for: tool.options, changes), using: &source)
+    }
+    func words(_ text: String) -> [String] { text.split { $0 == " " || $0 == "\n" }.map(String.init) }
+    /// The sentences of a text, each without its full stop.
+    func sentences(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\n\n", with: " ").components(separatedBy: ". ").map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+    }
+
+    let usual = make()
+    print("     " + usual.text.prefix(140) + "…")
+    check(usual.text.components(separatedBy: "\n\n").count == 3 && usual.text.hasPrefix("Lorem ipsum dolor sit amet, consectetur adipiscing elit")
+        && usual.status == "3 PARAGRAPHS · \(words(usual.text).count) WORDS" && words(usual.text).count > 40,
+        "Lorem Ipsum makes three paragraphs that begin the way filler text always has, and counts their words")
+    check(make().text == usual.text && make(seed: 8).text != usual.text && run(tool, [:]).text != run(tool, [:]).text,
+          "the same chance gives the same text twice; other chance, and the app's own, give other text")
+
+    // A hundred paragraphs, to measure what real text is measured by.
+    let long = make(["count": "100"])
+    let paragraphs = long.text.components(separatedBy: "\n\n")
+    let sizes = paragraphs.map { sentences($0).count }
+    let all = paragraphs.flatMap(sentences)
+    let lengths = all.map { words($0).count }
+    print("     100 paragraphs: \(sizes.min() ?? 0) to \(sizes.max() ?? 0) sentences each; \(all.count) sentences of \(lengths.min() ?? 0) to \(lengths.max() ?? 0) words, \(lengths.reduce(0, +) / max(all.count, 1)) on average")
+    check(paragraphs.count == 100 && sizes.allSatisfy { (3...7).contains($0) } && Set(sizes).count == 5 && long.status == "100 PARAGRAPHS · \(words(long.text).count) WORDS",
+          "paragraphs have from three to seven sentences, and every number between turns up")
+    check(lengths.allSatisfy { (3...18).contains($0) } && (lengths.min() ?? 9) <= 4 && (lengths.max() ?? 0) >= 16 && Set(lengths).count >= 12,
+          "sentences run from three words to eighteen, short ones and long ones among them")
+    let proper = all.allSatisfy { sentence in
+        guard let first = sentence.first, first.isUppercase, first.isASCII else { return false }
+        return sentence.dropFirst().allSatisfy { ($0.isLowercase && $0.isASCII) || $0 == " " || $0 == "," }
+    }
+    check(proper && long.text.hasSuffix(".") && !long.text.contains("..") && !long.text.contains(" .") && !long.text.contains("  ") && !long.text.contains(",."),
+          "every sentence begins with a capital, the only one in it, and ends with one full stop")
+    let pieces = all.flatMap { $0.components(separatedBy: ", ") }
+    check(all.contains { $0.contains(",") } && all.contains { !$0.contains(",") } && !long.text.contains(" ,") && pieces.allSatisfy { !$0.contains(",") && words($0).count >= 3 },
+          "some sentences have commas and some have none, and a comma never cuts off fewer than three words")
+    let used = Set(words(long.text).map { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ",.")) })
+    let twice = all.contains { sentence in
+        let list = words(sentence.lowercased().replacingOccurrences(of: ",", with: ""))
+        return zip(list, list.dropFirst()).contains { $0 == $1 }
+    }
+    check(used.isSubset(of: Set(LoremIpsum.vocabulary)) && used.count > 150 && Set(LoremIpsum.vocabulary).count == LoremIpsum.vocabulary.count && !twice,
+          "the words are the old Latin ones, \(used.count) different ones here, and none comes twice running")
+
+    // Sentences and words.
+    let five = make(["make": "sentences", "count": "5"])
+    check(sentences(five.text).count == 5 && !five.text.contains("\n") && five.status == "5 SENTENCES · \(words(five.text).count) WORDS"
+        && five.text.hasPrefix("Lorem ipsum dolor sit amet, consectetur adipiscing elit") && make(["make": "sentences", "count": "1"]).status.hasPrefix("1 SENTENCE · ")
+        && make(["count": "1"]).status.hasPrefix("1 PARAGRAPH · "), "asked for five sentences it makes five, in one paragraph")
+    var exact = true
+    for count in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 23, 50, 100] {
+        for seed in 1...25 {
+            for start in ["yes", "no"] {
+                let made = make(["make": "words", "count": String(count), "start": start], seed: UInt64(seed))
+                let right = words(made.text).count == count && made.text.hasSuffix(".") && made.text.first?.isUppercase == true
+                    && made.status == "\(count) \(count == 1 ? "WORD" : "WORDS")" && (count < 3 || sentences(made.text).allSatisfy { words($0).count >= 3 })
+                    && (start == "no" || count < 5 || made.text.hasPrefix("Lorem ipsum dolor sit amet"))
+                if !right, exact { print("     wrong for \(count) words: \(made.text)") }
+                exact = exact && right
+            }
+        }
+    }
+    check(exact, "asked for words it makes exactly that many, from 1 to 100, in whole sentences of three words or more, with the opening whole from five words up")
+    check(make(["make": "words", "count": "3"]).text == "Lorem ipsum dolor." && make(["make": "words", "count": "5"]).text == "Lorem ipsum dolor sit amet."
+        && make(["make": "words", "count": "6"]).text == "Lorem ipsum dolor sit amet, consectetur.", "a few words are the first few of the opening, with the stop and the comma in their places")
+
+    // The opening can be switched off.
+    let plain = (1...200).map { make(["start": "no", "count": "1"], seed: UInt64($0)).text }
+    check(plain.allSatisfy { !$0.hasPrefix("Lorem ipsum") && $0.first?.isUppercase == true } && Set(plain.map { words($0)[0] }).count > 80
+        && !make(["start": "no", "make": "words", "count": "9"]).text.hasPrefix("Lorem ipsum") && !make(["start": "no", "make": "sentences"]).text.hasPrefix("Lorem ipsum"),
+        "with the opening switched off the text begins with any word at all")
+    check(words(make(["make": "words", "count": "5000"]).text).count == 1000 && words(make(["make": "words", "count": "0"]).text).count == 1
+        && make(["make": "nonsense"]).text.components(separatedBy: "\n\n").count == 3 && make(["count": "5000"]).status.hasPrefix("1000 PARAGRAPHS · "),
+        "more than a thousand is held to a thousand and less than one to one, and an unknown kind makes paragraphs")
+}
+
+// MARK: Unicode Inspector
+
+private func checkUnicodeInspector() {
+    let tool = UnicodeInspector()
+    func look(_ text: String) -> TextResult { run(tool, ["text": text]) }
+    /// One line of the list cut into its columns.
+    struct Line {
+        var inside = false, code = "", glyph = "", name = "", utf8 = "", utf16 = "", kind = "", whole = ""
+    }
+    /// The lines of a result under the heading. A line with no tab in it is a remark, kept whole.
+    func lines(_ result: TextResult) -> [Line] {
+        result.text.components(separatedBy: "\n").dropFirst().map { text in
+            let halves = text.components(separatedBy: "\t")
+            guard halves.count == 2 else { return Line(whole: text) }
+            let cells = halves[1].components(separatedBy: "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return Line(
+                inside: halves[0].hasPrefix("  "), code: halves[0].prefix(11).trimmingCharacters(in: .whitespaces), glyph: String(halves[0].dropFirst(11)),
+                name: cells.first ?? "", utf8: cells.count > 1 ? cells[1] : "", utf16: cells.count > 2 ? cells[2] : "", kind: cells.count > 3 ? cells[3] : "", whole: text
+            )
+        }
+    }
+    /// The lines that are marked as called out.
+    func found(_ result: TextResult) -> [String] { marked(result, .found) }
+
+    // Plain text.
+    let plain = look("Hi!")
+    print("     " + plain.text.replacingOccurrences(of: "\n", with: "\n     ").replacingOccurrences(of: "\t", with: "  "))
+    check(plain.text == "Code point  \tName                    UTF-8  UTF-16  Kind\n"
+        + "U+0048     H\tLATIN CAPITAL LETTER H  48     0048    Letter\n"
+        + "U+0069     i\tLATIN SMALL LETTER I    69     0069    Letter\n"
+        + "U+0021     !\tEXCLAMATION MARK        21     0021    Punctuation"
+        && plain.status == "3 CHARS · 3 CODES · 0 HIDDEN" && !plain.failed && found(plain).isEmpty && marked(plain, .quiet) == [String(plain.text.prefix { $0 != "\n" })],
+        "Unicode Inspector lists Hi! one character to a line: code point, character, name, UTF-8, UTF-16 and kind, lined up under a quiet heading")
+    check(look("").text.isEmpty && look("").status.isEmpty && look("a").status == "1 CHAR · 1 CODE · 0 HIDDEN", "nothing in gives nothing out, and one character is counted in the singular")
+
+    // Bytes and units, from one byte to four, and the kinds.
+    let mixed = lines(look("aé€😀中5 +\t\n\u{E000}\u{378}\u{FFFE}Ω"))
+    func row(_ code: String) -> Line { mixed.first { $0.code == code } ?? Line() }
+    check(row("U+0061").utf8 == "61" && row("U+00E9").utf8 == "C3 A9" && row("U+20AC").utf8 == "E2 82 AC" && row("U+1F600").utf8 == "F0 9F 98 80"
+        && row("U+0061").utf16 == "0061" && row("U+20AC").utf16 == "20AC" && row("U+1F600").utf16 == "D83D DE00" && row("U+1F600").glyph == "😀" && row("U+4E2D").glyph == "中",
+        "the bytes of UTF-8 and the units of UTF-16 are right for characters of one, two, three and four bytes")
+    check(mixed.map(\.kind) == ["Letter", "Letter", "Symbol", "Emoji", "Letter", "Digit", "Space", "Symbol", "Tab", "Line break", "Private use", "Not assigned", "Not a character", "Letter"]
+        && row("U+0009").name == "TAB" && row("U+000A").name == "LINE FEED" && row("U+0020").name == "SPACE" && row("U+E000").name == "PRIVATE USE" && row("U+0378").name == "NOT ASSIGNED"
+        && row("U+FFFE").name == "NOT A CHARACTER" && row("U+4E2D").name == "CJK UNIFIED IDEOGRAPH-4E2D" && row("U+03A9").name == "GREEK CAPITAL LETTER OMEGA",
+        "each is given its kind in a word and its name, and what Unicode gives no name has one all the same")
+    check(found(look("aé€😀中5 +\t\n\u{E000}Ω")).isEmpty && look("a b\tc\nd").status == "7 CHARS · 7 CODES · 0 HIDDEN", "the usual space, a tab and a line break are not called out")
+
+    // What cannot be seen.
+    let unseen: [(String, String, String)] = [
+        ("\u{200B}", "ZERO WIDTH SPACE", "Invisible space"), ("\u{2060}", "WORD JOINER", "Invisible, stops a line break"),
+        ("\u{FEFF}", "ZERO WIDTH NO-BREAK SPACE", "Invisible byte order mark"), ("\u{AD}", "SOFT HYPHEN", "Invisible hyphen"),
+        ("\u{200E}", "LEFT-TO-RIGHT MARK", "Invisible direction mark"), ("\u{200F}", "RIGHT-TO-LEFT MARK", "Invisible direction mark"),
+        ("\u{61C}", "ARABIC LETTER MARK", "Invisible direction mark"), ("\u{202E}", "RIGHT-TO-LEFT OVERRIDE", "Invisible, changes direction"),
+        ("\u{202A}", "LEFT-TO-RIGHT EMBEDDING", "Invisible, changes direction"), ("\u{2066}", "LEFT-TO-RIGHT ISOLATE", "Invisible, changes direction"),
+        ("\u{2069}", "POP DIRECTIONAL ISOLATE", "Invisible, changes direction"), ("\u{A0}", "NO-BREAK SPACE", "Not the usual space"),
+        ("\u{202F}", "NARROW NO-BREAK SPACE", "Not the usual space"), ("\u{2003}", "EM SPACE", "Not the usual space"), ("\u{3000}", "IDEOGRAPHIC SPACE", "Not the usual space"),
+        ("\u{2028}", "LINE SEPARATOR", "Invisible line break"), ("\u{0}", "NULL", "Control character"), ("\u{7}", "BELL", "Control character"),
+        ("\u{1B}", "ESCAPE", "Control character"), ("\u{7F}", "DELETE", "Control character"), ("\u{85}", "NEXT LINE", "Control character"), ("\u{9B}", "CONTROL", "Control character"),
+        ("\u{3164}", "HANGUL FILLER", "Blank letter"), ("\u{2800}", "BRAILLE PATTERN BLANK", "Blank, not a space"), ("\u{2063}", "INVISIBLE SEPARATOR", "Invisible"),
+        ("\u{180E}", "MONGOLIAN VOWEL SEPARATOR", "Invisible"), ("\u{E0001}", "LANGUAGE TAG", "Invisible"), ("\u{FFF9}", "INTERLINEAR ANNOTATION ANCHOR", "Invisible"),
+    ]
+    var missed: [String] = []
+    for (character, name, words) in unseen {
+        let result = look("a\(character)b"), rows = lines(result)
+        let right = rows.count == 3 && rows[1].name == name && rows[1].kind == words && rows[1].glyph == " " && result.status == "3 CHARS · 3 CODES · 1 HIDDEN"
+            && found(result) == [rows[1].whole] && !result.text.unicodeScalars.contains(where: character.unicodeScalars.contains) && rows[0].kind == "Letter" && rows[2].kind == "Letter"
+        if !right { missed.append(name) }
+    }
+    if !missed.isEmpty { print("     not as expected: \(missed.joined(separator: ", "))") }
+    check(missed.isEmpty, "\(unseen.count) kinds of character that cannot be seen are each said so in plain words, marked, counted, and not written into the list themselves: zero-width spaces, joiners, direction marks, byte order marks, soft hyphens, odd spaces, control characters")
+    // The Arabic number sign is a formatting character too, but one that is drawn, over the number it joins on to.
+    let visible = look("\u{600}"), numbered = look("\u{600}1")
+    check(found(visible).isEmpty && lines(visible)[0].kind == "Format" && lines(visible)[0].glyph == "\u{600}" && visible.status == "1 CHAR · 1 CODE · 0 HIDDEN"
+        && numbered.status == "1 CHAR · 2 CODES · 0 HIDDEN" && lines(numbered).map(\.kind) == ["Format", "Format", "Digit"] && lines(numbered)[0].glyph == "\u{600}1",
+        "a formatting character that is drawn, as the Arabic number sign is, is not called invisible")
+
+    // Joiners and selectors: called out where they have no business, and not where they do their work.
+    let joined = look("a\u{200D}b"), apart = lines(look("a\u{200C}b"))
+    let joinedRows = lines(joined)
+    check(joined.status == "2 CHARS · 3 CODES · 1 HIDDEN" && joinedRows.map(\.code) == ["2 parts", "U+0061", "U+200D", "U+0062"] && joinedRows[0].kind == "Letter with 1 hidden"
+        && joinedRows[0].glyph == "a" && joinedRows[2].kind == "Invisible joiner" && found(joined) == [joinedRows[0].whole, joinedRows[2].whole]
+        && apart[2].kind == "Invisible, keeps letters apart" && apart[0].kind == "Letter with 1 hidden",
+        "a joiner stuck to a letter is found inside that letter, and both lines are marked")
+    let family = look("👨‍👩‍👧‍👦"), familyRows = lines(family)
+    check(family.status == "1 CHAR · 7 CODES · 0 HIDDEN" && familyRows.count == 8 && familyRows[0].code == "7 parts" && familyRows[0].glyph == "👨‍👩‍👧‍👦" && familyRows[0].name == "MAN + 6 more"
+        && familyRows[0].utf8 == "25 bytes" && familyRows[0].utf16 == "11 units" && familyRows[0].kind == "Emoji" && familyRows.dropFirst().map(\.name) == ["MAN", "ZERO WIDTH JOINER", "WOMAN", "ZERO WIDTH JOINER", "GIRL", "ZERO WIDTH JOINER", "BOY"]
+        && familyRows.dropFirst().map(\.kind) == ["Emoji", "Joiner", "Emoji", "Joiner", "Emoji", "Joiner", "Emoji"] && familyRows.dropFirst().allSatisfy(\.inside) && found(family).isEmpty
+        && marked(family, .quiet).count == 8 && familyRows[1].glyph == "👨" && familyRows[2].glyph == " ",
+        "a family is one character of seven code points, listed under it; its joiners are doing their work and are not called out")
+    let heart = lines(look("❤️")), keycap = lines(look("1️⃣")), tone = lines(look("👍🏽"))
+    check(heart.map(\.kind) == ["Emoji", "Emoji", "Picture form"] && keycap.map(\.kind) == ["Emoji", "Digit", "Picture form", "Mark"] && tone.map(\.kind) == ["Emoji", "Emoji", "Skin tone"]
+        && found(look("❤️ 1️⃣ 👍🏽 ©\u{FE0E}")).isEmpty && lines(look("©\u{FE0E}"))[2].kind == "Text form", "a selector that asks for the picture or the text form of an emoji is not called out, nor is a skin tone")
+    let odd = look("a\u{FE0F}"), smuggled = look("😀\u{FE0F}\u{E0100}\u{E0101}"), variant = look("葛\u{E0100}")
+    check(odd.status == "1 CHAR · 2 CODES · 1 HIDDEN" && lines(odd)[2].kind == "Invisible" && lines(odd)[2].name == "VARIATION SELECTOR-16" && lines(odd)[0].glyph == "a"
+        && smuggled.status == "1 CHAR · 4 CODES · 2 HIDDEN" && lines(smuggled)[0].kind == "Emoji with 2 hidden" && lines(smuggled)[0].glyph == "😀\u{FE0F}"
+        && variant.status == "1 CHAR · 2 CODES · 0 HIDDEN" && lines(variant)[2].kind == "Variant form",
+        "a selector on a letter, and selectors piled on an emoji, are called out; one that picks a form of a Chinese character is not")
+    let tags = look("a\u{E0068}\u{E0069}\u{E0020}"), england = look("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}")
+    check(tags.status == "1 CHAR · 4 CODES · 3 HIDDEN" && lines(tags).map(\.kind) == ["Letter with 3 hidden", "Letter", "Invisible, stands for h", "Invisible, stands for i", "Invisible, stands for a space"]
+        && lines(tags)[0].glyph == "a" && england.status == "1 CHAR · 7 CODES · 0 HIDDEN" && lines(england)[0].name == "Flag: gbeng" && lines(england)[0].kind == "Flag"
+        && lines(england)[2].kind == "Flag code" && found(england).isEmpty,
+        "letters hidden behind a letter as tags are shown for what they spell; the same tags in the flag of England are its code")
+
+    // Marks with and without their letter.
+    let accent = look("e\u{301}"), accentRows = lines(accent)
+    check(accent.status == "1 CHAR · 2 CODES · 0 HIDDEN" && accentRows.map(\.code) == ["2 parts", "U+0065", "U+0301"] && accentRows[0].name == "LATIN SMALL LETTER E WITH ACUTE"
+        && accentRows[0].glyph == "e\u{301}" && accentRows[0].utf8 == "3 bytes" && accentRows[0].utf16 == "2 units" && accentRows[0].kind == "Letter" && accentRows[2].kind == "Mark"
+        && accentRows[2].glyph == "\u{25CC}\u{301}" && accentRows[2].utf8 == "CC 81" && found(accent).isEmpty && lines(look("é"))[0].name == "LATIN SMALL LETTER E WITH ACUTE"
+        && lines(look("é"))[0].code == "U+00E9", "a letter with a combining accent is one character with two parts, and is named for the single letter it could have been")
+    let lone = look("\u{301}"), after = look("a\n\u{301}\u{302}"), spaced = look(" \u{301}")
+    check(lone.status == "1 CHAR · 1 CODE · 1 HIDDEN" && lines(lone)[0].kind == "Mark with no letter" && lines(lone)[0].glyph == "\u{25CC}\u{301}" && found(lone).count == 1
+        && after.status == "3 CHARS · 4 CODES · 2 HIDDEN" && lines(after)[2].kind == "Mark with no letter" && lines(after)[2].code == "2 parts"
+        && spaced.status == "1 CHAR · 2 CODES · 1 HIDDEN" && lines(spaced)[2].kind == "Mark with no letter", "a combining mark with no letter to sit on is called out, and drawn on a dotted ring")
+    let hangul = lines(look("\u{1100}\u{1161}\u{11A8}")), hindi = lines(look("क्षि"))
+    check(hangul[0].name == "HANGUL SYLLABLE GAG" && hangul[0].code == "3 parts" && hangul.count == 4 && hindi[0].code == "4 parts" && hindi[0].name == "DEVANAGARI LETTER KA + 3 more" && hindi[0].kind == "Letter",
+          "Korean and Hindi characters built from several parts are one each")
+
+    // Flags and line ends.
+    let flag = look("🇺🇸"), flagRows = lines(flag)
+    check(flag.status == "1 CHAR · 2 CODES · 0 HIDDEN" && flagRows.map(\.code) == ["2 parts", "U+1F1FA", "U+1F1F8"] && flagRows[0].name == "Flag: US" && flagRows[0].kind == "Flag"
+        && flagRows[0].glyph == "🇺🇸" && flagRows[0].utf8 == "8 bytes" && flagRows[0].utf16 == "4 units" && flagRows[1].name == "REGIONAL INDICATOR SYMBOL LETTER U"
+        && flagRows[1].utf8 == "F0 9F 87 BA" && flagRows[1].utf16 == "D83C DDFA" && flagRows[1].kind == "Flag letter", "a flag is one character made of two letters, which are listed under it")
+    let windows = look("a\r\nb"), windowsRows = lines(windows)
+    check(windows.status == "3 CHARS · 4 CODES · 0 HIDDEN" && windowsRows.map(\.name) == ["LATIN SMALL LETTER A", "CARRIAGE RETURN + LINE FEED", "CARRIAGE RETURN", "LINE FEED", "LATIN SMALL LETTER B"]
+        && windowsRows[1].kind == "Line break" && windows.text.components(separatedBy: "\n").count == 6 && !windows.text.contains("\r"),
+        "a Windows line end is one character of two, and never breaks a line of the list")
+
+    // Letters of other alphabets that pass for Latin ones.
+    let fake = look("p\u{430}ypal"), fakeRows = lines(fake)
+    check(fake.status == "6 CHARS · 6 CODES · 1 HIDDEN" && fakeRows[1].name == "CYRILLIC SMALL LETTER A" && fakeRows[1].kind == "Looks like Latin a" && fakeRows[1].glyph == "\u{430}"
+        && found(fake) == [fakeRows[1].whole] && fakeRows[0].kind == "Letter", "a Cyrillic а among Latin letters is called out as looking like the Latin a")
+    let russian = look("Привет, как дела? Сорока у ворот."), both = look("Он сказал: а вот и paypal, и ее сосед")
+    check(russian.status.hasSuffix("· 0 HIDDEN") && found(russian).isEmpty && both.status.hasSuffix("· 0 HIDDEN") && lines(both).allSatisfy { !$0.kind.hasPrefix("Looks like") },
+          "in Russian the same letter is only a letter, also when English words stand in the same text")
+    let disguised = look("The \u{441}\u{43E}\u{440} is here"), spoof = look("Слово и p\u{430}ypal"), greek = look("\u{397}ello \u{39F}K"), real = look("Ελλάδα and Ηρα")
+    check(disguised.status == "15 CHARS · 15 CODES · 3 HIDDEN" && lines(disguised)[4...6].map(\.kind) == ["Looks like Latin c", "Looks like Latin o", "Looks like Latin p"]
+        && spoof.status.hasSuffix("· 1 HIDDEN") && lines(spoof)[9].kind == "Looks like Latin a" && greek.status.hasSuffix("· 2 HIDDEN") && lines(greek)[0].kind == "Looks like Latin H"
+        && real.status.hasSuffix("· 0 HIDDEN"), "a whole word of look-alikes in English text is caught, one in a Latin word is caught among real Russian, and Greek capitals are caught unless Greek is being written")
+    let accented = look("p\u{430}\u{301}y")
+    check(lines(accented)[1].code == "2 parts" && lines(accented)[1].kind == "Looks like Latin a" && lines(accented)[2].kind == "Looks like Latin a" && accented.status == "3 CHARS · 4 CODES · 1 HIDDEN",
+          "a look-alike under an accent is still caught")
+
+    // Nothing that could turn the list round or break its lines is written into it, and it stays lined up.
+    let nasty = "x\u{202E}\u{200B}\u{FEFF}\u{2028}\u{2029}\u{85}\u{B}\u{C}\r\u{200E}\u{61C}y\u{E0041}\u{200D}"
+    let safe = look(nasty)
+    let body = safe.text.unicodeScalars.filter { $0.value != 0x0A && $0.value != 0x09 }
+    check(body.allSatisfy { UnicodeInspector.hidden($0) == nil } && safe.text.components(separatedBy: "\n").count == 17 && safe.status == "13 CHARS · 15 CODES · 12 HIDDEN",
+          "direction marks, line separators and control characters are named in the list but never written into it")
+    let sample = look("Hé e\u{301}\u{200B}p\u{430}ypal\u{A0}🇺🇸 👨‍👩‍👧‍👦 \u{202E}x\r\n1️⃣ a\u{E0068} ❤️ א中\t\u{7}")
+    let table = sample.text.components(separatedBy: "\n")
+    let starts = table.map { line -> [Int] in
+        let rest = Array(line.components(separatedBy: "\t").last ?? "")
+        return rest.indices.filter { index in rest[index] != " " && (index == 0 || (index >= 2 && rest[index - 1] == " " && rest[index - 2] == " ")) }
+    }
+    check(Set(starts).count == 1 && starts[0].count == 4 && table.allSatisfy { $0.components(separatedBy: "\t").count == 2 && Array($0.components(separatedBy: "\t")[0]).count == 12 }
+        && table.allSatisfy { !$0.hasSuffix(" ") }, "every line has its name, bytes, units and kind starting in the same columns, after one tab that follows the character")
+    check(sample.marks.allSatisfy { NSMaxRange($0.range) <= (sample.text as NSString).length } && found(sample).allSatisfy { table.contains($0) } && found(sample).count == 7
+        && sample.status == "29 CHARS · 42 CODES · 6 HIDDEN", "the marks cover whole lines of the list: those called out, and those that hold something called out")
+
+    // A character with hundreds of marks, and a megabyte of text.
+    let zalgo = look("z" + String(repeating: "\u{301}\u{316}", count: 250)), zalgoRows = lines(zalgo)
+    check(zalgo.status == "1 CHAR · 501 CODES · 0 HIDDEN" && zalgoRows[0].code == "501 parts" && zalgoRows.count == 34 && zalgoRows[33].whole.contains("and 469 more"),
+          "of a letter under 500 marks the first 32 parts are listed, and the rest counted")
+    let megabyte = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 23_302) + "\u{200B}tail\u{A0}"
+    var large = TextResult()
+    let took = seconds { large = look(megabyte) }
+    let largeLines = large.text.components(separatedBy: "\n")
+    print(String(format: "     %@ of plain text inspected in %.2f s: %@", Bytes.text(Int64(megabyte.utf8.count)), took, large.status))
+    print("     " + largeLines.suffix(5).joined(separator: "\n     ").replacingOccurrences(of: "\t", with: "  "))
+    check(took < 2 && large.status == "1M CHARS · 1M CODES · 2 HIDDEN" && largeLines.count == UnicodeInspector.most + 6
+        && largeLines[UnicodeInspector.most + 2] == "And 1,047,596 more characters, not listed." && largeLines[UnicodeInspector.most + 3] == "2 of them are called out. They are these:"
+        && largeLines[UnicodeInspector.most + 4].hasSuffix("Invisible space, character 1,048,591") && largeLines[UnicodeInspector.most + 5].hasSuffix("Not the usual space, character 1,048,596")
+        && found(large).count == 2, "a megabyte of text is counted to its end in good time; the first thousand characters are listed, and those called out further on are shown with their place")
+    let crowd = String(repeating: "👨‍👩‍👧‍👦é\u{200B}Привет ", count: 40_000)
+    var busy = TextResult()
+    let tookCrowd = seconds { busy = look(crowd) }
+    print(String(format: "     %@ of emoji, Russian and hidden spaces inspected in %.2f s: %@", Bytes.text(Int64(crowd.utf8.count)), tookCrowd, busy.status))
+    let far = busy.text.components(separatedBy: "\n").filter { $0.contains("Invisible space, character ") }
+    check(tookCrowd < 4 && busy.status == "400K CHARS · 40K HIDDEN" && busy.text.components(separatedBy: "\n").count < UnicodeInspector.most + UnicodeInspector.later + 50
+        && busy.text.contains(" of them are called out. The first of them:") && far.count == UnicodeInspector.later && !busy.text.contains("Looks like"),
+        "a megabyte and a half of emoji and hidden characters is counted too, and only the first hundred of the far ones are shown")
+
+    // The display.
+    var unfit: [String] = []
+    for characters in [0, 1, 7, 999, 9_999, 10_000, 123_456, 999_999, 1_000_000, 1_048_576, 1_949_999, 12_345_678, 987_654_321] {
+        for extra in [0, 1, 250, 99_999] {
+            for hidden in [0, 1, 99, 5_000, 123_456] where hidden <= characters + extra {
+                let status = UnicodeInspector.status(characters: characters, codes: characters + extra, hidden: hidden)
+                if status.count > 32 || !status.contains("\(characters == 1 ? " CHAR" : " CHARS")") || !status.hasSuffix(" HIDDEN") { unfit.append(status) }
+            }
+        }
+    }
+    if !unfit.isEmpty { print("     does not fit: \(unfit.prefix(5))") }
+    check(unfit.isEmpty && UnicodeInspector.status(characters: 12, codes: 15, hidden: 2) == "12 CHARS · 15 CODES · 2 HIDDEN"
+        && UnicodeInspector.status(characters: 1_048_576, codes: 1_048_580, hidden: 3) == "1M CHARS · 1M CODES · 3 HIDDEN"
+        && UnicodeInspector.status(characters: 1_500_000, codes: 2_000_000, hidden: 0) == "1.5M CHARS · 2M CODES · 0 HIDDEN"
+        && UnicodeInspector.status(characters: 123_456, codes: 123_999, hidden: 45_678) == "123K CHARS · 45K HIDDEN",
+        "the display always fits: large numbers are cut short, and the code points left out when all three would not fit")
 }

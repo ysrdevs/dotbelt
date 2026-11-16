@@ -128,6 +128,8 @@ func checkScreens() {
         check(((try? Duplicates.find(in: [folder, folder])) ?? []).count == 2, "giving the same folder twice changes nothing")
     }
     checkHardware()
+    checkDisks()
+    checkDiskSpeed()
 }
 
 import CoreMedia
@@ -712,4 +714,266 @@ private func checkSpeak() {
     do { try player.play(" ", voice: voice.id) } catch { refused = true }
     player.stop()
     check(refused && !player.isPlaying, "asked to say nothing, the player refuses and stays quiet")
+}
+
+// MARK: Eject Disks and Disk Speed Test
+
+/// Runs hdiutil and gives back what it printed, or nil if it failed.
+private func hdiutil(_ arguments: [String]) -> String? {
+    let process = Process(), output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+    process.arguments = arguments
+    process.standardOutput = output
+    process.standardError = Pipe()
+    guard (try? process.run()) != nil else { return nil }
+    let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    return process.terminationStatus == 0 ? printed : nil
+}
+
+/// A path with every link in it followed, as the system writes the places disks are joined on.
+private func real(_ url: URL) -> String {
+    guard let path = realpath(url.path, nil) else { return url.path }
+    defer { free(path) }
+    return String(cString: path)
+}
+
+/// How much of a file the system is holding in memory, from 0 to 1. Less than 0 if it cannot tell.
+private func held(_ file: URL) -> Double {
+    let handle = open(file.path, O_RDONLY)
+    guard handle >= 0 else { return -1 }
+    defer { close(handle) }
+    var status = stat()
+    guard fstat(handle, &status) == 0, status.st_size > 0 else { return -1 }
+    let length = Int(status.st_size), page = Int(getpagesize())
+    guard let map = mmap(nil, length, PROT_READ, MAP_SHARED, handle, 0), map != MAP_FAILED else { return -1 }
+    defer { munmap(map, length) }
+    var pages = [CChar](repeating: 0, count: (length + page - 1) / page)
+    guard mincore(map, length, &pages) == 0 else { return -1 }
+    return Double(pages.filter { $0 & 1 != 0 }.count) / Double(pages.count)
+}
+
+/// A small disk for the checks to eject and to measure: a disk image inside scratch, joined on
+/// inside scratch too, and hidden from the Finder. It is the only disk the checks ever hand to
+/// anything that ejects or writes.
+private final class CheckDisk {
+    let image: URL, place: URL
+
+    init?(_ name: String, megabytes: Int = 8) {
+        let folder = scratch.appendingPathComponent("disks", isDirectory: true)
+        image = folder.appendingPathComponent(name + ".dmg")
+        place = folder.appendingPathComponent(name, isDirectory: true)
+        try? FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        guard hdiutil(["create", "-size", "\(megabytes)m", "-fs", "HFS+", "-volname", name, image.path]) != nil, attach() else { return nil }
+    }
+
+    @discardableResult func attach() -> Bool {
+        hdiutil(["attach", image.path, "-nobrowse", "-mountpoint", place.path]) != nil && Disks.isMounted(place)
+    }
+
+    /// Lets go of the disk if it is still joined on. Called at the end of every check that made one.
+    func detach() {
+        if Disks.isMounted(place) { _ = hdiutil(["detach", place.path, "-force"]) }
+    }
+
+    /// The disk as the engine lists it, hidden volumes included.
+    var listed: Disks.Disk? { Disks.list(hidden: true).first { real($0.url) == real(place) } }
+
+    /// Whether macOS still has the image attached at all, joined on or not.
+    var attached: Bool { hdiutil(["info"])?.contains(real(image)) ?? true }
+}
+
+private func checkDisks() {
+    section("Eject Disks")
+    let files = FileManager.default
+
+    // Reading only. Nothing here is ever ejected but the small disk image made further down.
+    let all = Disks.list(hidden: true), shown = Disks.list()
+    let fixed = (files.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsEjectableKey, .volumeIsRemovableKey], options: []) ?? []).filter {
+        let values = try? $0.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsEjectableKey, .volumeIsRemovableKey])
+        return values?.volumeIsInternal == true && values?.volumeIsEjectable != true && values?.volumeIsRemovable != true
+    }
+    func tally(_ disks: [Disks.Disk]) -> String {
+        Dictionary(grouping: disks, by: \.title).map { "\($0.value.count) × \($0.key)" }.sorted().joined(separator: ", ")
+    }
+    print("     the Finder's disks that can be ejected: \(shown.isEmpty ? "none" : tally(shown)); with the hidden ones: \(all.isEmpty ? "none" : tally(all))")
+    check(Disks.read(URL(fileURLWithPath: "/")) == nil && !all.contains { $0.url.path == "/" || $0.url.path.hasPrefix("/System/") }, "the startup disk is not among the disks that can be ejected")
+    check(!fixed.isEmpty && fixed.allSatisfy { volume in Disks.read(volume) == nil && !all.contains { real($0.url) == real(volume) } }, "nor is any of the \(fixed.count) volumes inside this Mac")
+    check(Disks.read(scratch) == nil && Disks.read(scratch.appendingPathComponent("no such disk")) == nil && Disks.read(URL(fileURLWithPath: "/dev")) == nil
+        && Disks.read(URL(fileURLWithPath: "/System/Volumes/Data/home")) == nil, "a folder, a place that is not there, and the places the system makes up for itself are not disks")
+    check(Set(shown.map(\.url)).isSubset(of: Set(all.map(\.url))) && all.allSatisfy { !$0.name.isEmpty && !$0.title.isEmpty && $0.full >= 0 && $0.full <= 1 && ($0.kind == .network || $0.total > 0) },
+          "every disk listed has a name, a kind and a size, and those the Finder shows are among them")
+
+    // The words, with no disk needed.
+    check(Disks.lit(0, of: 24) == 0 && Disks.lit(0.001, of: 24) == 1 && Disks.lit(0.5, of: 24) == 12 && Disks.lit(0.99, of: 24) == 23 && Disks.lit(1, of: 24) == 24 && Disks.lit(0.5, of: 0) == 0,
+          "the bar of dots lights one dot for anything at all, and its last only for a disk with no room left")
+    check(Disks.isCardReader("Apple SDXC Reader") && Disks.isCardReader("Generic USB3.0 Card Reader") && Disks.isCardReader("SD/MMC") && !Disks.isCardReader("SanDisk Extreme Pro")
+        && !Disks.isCardReader("Corsair EX400U"), "a card reader is known by its name, and a drive that only sounds like one is not taken for it")
+    let busy = NSError(domain: NSCocoaErrorDomain, code: 769, userInfo: [NSUnderlyingErrorKey: NSError(domain: NSMachErrorDomain, code: 49168)])
+    let mine = NSError(domain: NSCocoaErrorDomain, code: 769, userInfo: [NSFileManagerUnmountDissentingProcessIdentifierErrorKey: NSNumber(value: getpid())])
+    let me = ProcessInfo.processInfo.processName
+    print("     this program is called: \(Disks.program(getpid()))")
+    check(Disks.reason(busy, for: "Backup") == "Backup is in use. Close what is open on it, then eject again."
+        && Disks.reason(NSError(domain: NSCocoaErrorDomain, code: 1), for: "Backup") == "Backup could not be ejected. macOS did not say why."
+        && Disks.reason(mine, for: "Backup").hasPrefix("Backup is in use by \(me)") && Disks.reason(mine, for: "Backup").hasSuffix(". Close what it has open there, then eject again.")
+        && Disks.program(1) == "launchd", "a disk that will not go is explained in plain words, with the name of the program using it when macOS gives one")
+
+    // A disk of the checks' own.
+    guard let disk = CheckDisk("Dotkit Check Disk") else {
+        check(false, "a small disk image is made and joined on for the checks")
+        return
+    }
+    defer { disk.detach() }
+    /// Ejecting goes through these two, which hand over the checks' own disk and nothing else.
+    func own(_ found: Disks.Disk) -> Bool { real(found.url) == real(disk.place) && real(found.url).hasPrefix(real(scratch) + "/") }
+    func eject(_ found: Disks.Disk) -> String? {
+        guard own(found) else { return "not the checks' own disk" }
+        do { try Disks.eject(found); return nil } catch { return error.localizedDescription }
+    }
+    func ejectAll(_ found: [Disks.Disk]) -> [(disk: Disks.Disk, reason: String)]? {
+        found.allSatisfy(own) ? Disks.ejectAll(found) : nil
+    }
+
+    guard let found = disk.listed else {
+        check(false, "the disk image is listed among the disks that can be ejected")
+        return
+    }
+    print("     \(found.name): \(found.title), \(found.format), \(Bytes.text(found.total)), \(Bytes.text(found.used)) used")
+    check(found.name == "Dotkit Check Disk" && found.kind == .image && found.title == "Disk image" && found.format == "Mac OS Extended" && found.total > 7_000_000 && found.total <= 8_388_608
+        && found.free > 0 && found.free < found.total && found.full > 0 && found.full < 0.2 && found.maker.isEmpty,
+        "a disk image is listed as one, with its name, its layout, its size and how full it is")
+    check(!Disks.list().contains { real($0.url) == real(disk.place) } && !all.contains { real($0.url) == real(disk.place) }, "it is left out of the usual list, as everything the Finder hides is")
+    let cargo = disk.place.appendingPathComponent("cargo.bin")
+    try? Data(repeating: 3, count: 3_000_000).write(to: cargo)
+    let fuller = disk.listed
+    check(fuller.map { $0.used - found.used >= 3_000_000 && $0.used - found.used < 3_200_000 && $0.full > 0.36 && $0.full < 0.6 } == true, "with three megabytes put on it, it reads that much fuller")
+
+    // In use: it says so and by whom, and stays.
+    let held = try? FileHandle(forReadingFrom: cargo)
+    let refusal = eject(found) ?? ""
+    print("     \(refusal)")
+    check(held != nil && refusal.hasPrefix("Dotkit Check Disk is in use by \(me)") && Disks.isMounted(disk.place) && cargo.bytes == 3_000_000 && disk.listed != nil,
+          "while a file on it is held open it will not eject: the reason names the program holding it, and the disk and the file stay")
+    let stuck = ejectAll([found])
+    check(stuck?.count == 1 && stuck?.first?.disk == found && stuck?.first?.reason == refusal && Disks.isMounted(disk.place), "Eject All gives it back as one that would not go, with the same reason")
+
+    // Let go of, it ejects.
+    try? held?.close()
+    check(eject(found) == nil && !Disks.isMounted(disk.place) && disk.listed == nil && !files.fileExists(atPath: cargo.path) && !disk.attached,
+          "once the file is closed it ejects: nothing is joined on there any more, it is out of the list, and macOS has let go of the image itself")
+    check(eject(found) == "Dotkit Check Disk is no longer connected." && ejectAll([found])?.isEmpty == true, "ejecting what has already gone says it is no longer connected, and Eject All counts it as gone")
+    check(Disks.list().map(\.url) == shown.map(\.url), "every disk the Finder shows is still there, as before")
+
+    // Eject All with something to do.
+    if disk.attach(), let again = disk.listed, real(again.url) == real(disk.place) {
+        check(ejectAll([again])?.isEmpty == true && !Disks.isMounted(disk.place) && !disk.attached, "joined on again, Eject All ejects it")
+    } else {
+        check(false, "the disk image is joined on a second time")
+    }
+}
+
+private func checkDiskSpeed() {
+    section("Disk Speed Test")
+    let files = FileManager.default
+    let folder = scratch.appendingPathComponent("speed", isDirectory: true)
+    try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+    try? Data("keep".utf8).write(to: folder.appendingPathComponent("keep.txt"))
+    func inside(_ folder: URL) -> [String] { ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+    func refusal(_ folder: URL, _ bytes: Int64) -> String {
+        do { _ = try DiskSpeed.run(in: folder, bytes: bytes); return "" } catch { return error.localizedDescription }
+    }
+
+    // A real run, small.
+    let bytes: Int64 = 48_000_000, pieces = Int((bytes + Int64(DiskSpeed.piece) - 1) / Int64(DiskSpeed.piece))
+    var moments: [DiskSpeed.Moment] = [], during: [String] = [], size: Int64 = 0, kept = (written: -1.0, read: -1.0)
+    let reading = try? DiskSpeed.run(in: folder, bytes: bytes, progress: { moment in
+        // While reading, the file is there, whole, in a hidden folder of its own.
+        if moment.step == .reading, during.isEmpty {
+            during = inside(folder)
+            size = during.first { $0.hasPrefix(DiskSpeed.folderName) }.map { folder.appendingPathComponent($0).appendingPathComponent("test.bin").bytes } ?? 0
+        }
+        // How much of it the Mac has kept in memory: once it is all written, and once it is all read.
+        if moment.step == .reading, let home = inside(folder).first(where: { $0.hasPrefix(DiskSpeed.folderName) }), moments.last?.step == .writing || moment.done == 1 {
+            let share = held(folder.appendingPathComponent(home).appendingPathComponent("test.bin"))
+            if moment.done == 1 { kept.read = share } else { kept.written = share }
+        }
+        moments.append(moment)
+    })
+    print(String(format: "     %@ on the scratch folder: written at %.0f MB a second, read at %.0f MB a second", Bytes.text(bytes), reading?.write ?? 0, reading?.read ?? 0))
+    check(reading.map { $0.write > 1 && $0.write < 100_000 && $0.read > 1 && $0.read < 100_000 } == true, "a 48 MB file is written and read back, and both speeds are sensible")
+    check(during.count == 2 && during[0].hasPrefix(".Dotkit Speed Test ") && during[1] == "keep.txt" && size == bytes, "while it runs the file sits in a hidden folder there, at its full size")
+    check(inside(folder) == ["keep.txt"] && (try? String(contentsOf: folder.appendingPathComponent("keep.txt"), encoding: .utf8)) == "keep", "afterwards the file and its folder are gone, and what was in the folder already is untouched")
+    // The same measure on a file written the ordinary way, to show that it can tell.
+    let usual = folder.appendingPathComponent("usual.bin")
+    try? Data(repeating: 5, count: 16_000_000).write(to: usual)
+    let ordinary = held(usual)
+    try? files.removeItem(at: usual)
+    print(String(format: "     held in memory: %.0f%% of the test file once written, %.0f%% once read back; %.0f%% of a file written the ordinary way", kept.written * 100, kept.read * 100, ordinary * 100))
+    check(ordinary > 0.9 && kept.written >= 0 && kept.written < 0.15 && kept.read >= 0 && kept.read < 0.15, "the Mac keeps none of the test file in memory, written or read: the cache is off for it, so it is the disk that is timed")
+    let writing = moments.filter { $0.step == .writing }, readingBack = moments.filter { $0.step == .reading }
+    check(writing.count == pieces && readingBack.count == pieces && moments.prefix(pieces).allSatisfy { $0.step == .writing } && writing.last?.done == 1 && readingBack.last?.done == 1
+        && zip(writing, writing.dropFirst()).allSatisfy { $0.done < $1.done } && moments.allSatisfy { $0.speed > 0 && $0.latest > 0 && $0.speed.isFinite && $0.latest.isFinite },
+        "it tells how far along it is after each of its \(pieces) pieces: writing first, then reading, each to the end, with a speed every time")
+
+    // Stopped while writing and while reading.
+    var asked = 0, halted = false
+    do { _ = try DiskSpeed.run(in: folder, bytes: bytes, stopped: { asked += 1; return asked > 4 }) } catch { halted = error is Stopped }
+    check(halted && asked == 5 && inside(folder) == ["keep.txt"], "stopped part of the way through writing, it ends and leaves nothing behind")
+    var reached = false
+    halted = false
+    do { _ = try DiskSpeed.run(in: folder, bytes: bytes, progress: { if $0.step == .reading, $0.done > 0.3 { reached = true } }, stopped: { reached }) } catch { halted = error is Stopped }
+    check(halted && reached && inside(folder) == ["keep.txt"], "stopped part of the way through reading, the same")
+
+    // Too little room: refused before anything is written.
+    check(DiskSpeed.margin(capacity: 2_000_000_000_000) == 1_000_000_000 && DiskSpeed.margin(capacity: 8_000_000) == 800_000
+        && DiskSpeed.fits(256_000_000, free: 1_256_000_000, capacity: 2_000_000_000_000) && !DiskSpeed.fits(256_000_000, free: 1_255_999_999, capacity: 2_000_000_000_000)
+        && DiskSpeed.fits(4_000_000, free: 4_800_000, capacity: 8_000_000) && !DiskSpeed.fits(4_000_000, free: 4_700_000, capacity: 8_000_000) && !DiskSpeed.fits(0, free: 1 << 40, capacity: 1 << 41),
+        "the room a test needs is its file and a gigabyte besides, or a tenth of a disk too small for that")
+    if let room = DiskSpeed.room(at: folder) {
+        let began = Date()
+        let words = refusal(folder, room.free - DiskSpeed.margin(capacity: room.capacity) / 2), took = Date().timeIntervalSince(began)
+        print("     \(words)")
+        check(words.hasPrefix("There is not enough room on ") && words.contains(" to spare, and ") && words.hasSuffix(" is free.") && took < 1 && inside(folder) == ["keep.txt"],
+              "a file that would leave less than the margin on this disk is refused at once, in plain words, and nothing is written")
+    } else {
+        check(false, "the room on the scratch disk can be read")
+    }
+
+    // A disk of eight megabytes: too small for sixteen, large enough for four.
+    if let disk = CheckDisk("Dotkit Speed Disk") {
+        defer { disk.detach() }
+        func clean() -> Bool { !inside(disk.place).contains { $0.hasPrefix(DiskSpeed.folderName) } }
+        let before = disk.listed?.free ?? 0
+        let words = refusal(disk.place, 16_000_000)
+        print("     \(words)")
+        check(words.hasPrefix("There is not enough room on Dotkit Speed Disk for this test. It needs 16 MB and ") && clean() && disk.listed?.free == before, "a 16 MB test on an 8 MB disk is refused, and nothing is written to it")
+        var most: Int64 = 0
+        let small = try? DiskSpeed.run(in: disk.place, bytes: 4_000_000, progress: { _ in most = max(most, before - (disk.listed?.free ?? before)) })
+        print(String(format: "     4 MB on the disk image: written at %.0f MB a second, read at %.0f MB a second", small?.write ?? 0, small?.read ?? 0))
+        check(small.map { $0.write > 0.5 && $0.read > 0.5 && $0.write.isFinite && $0.read.isFinite } == true && most >= 4_000_000 && clean() && abs((disk.listed?.free ?? 0) - before) < 100_000,
+              "a 4 MB test fits and runs on it: the room is taken while it runs and given back when it ends")
+    } else {
+        check(false, "a small disk image is made for the speed test")
+    }
+
+    // What cannot be written to.
+    let locked = scratch.appendingPathComponent("speed-locked", isDirectory: true)
+    try? files.createDirectory(at: locked, withIntermediateDirectories: true)
+    try? files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+    let barred = refusal(locked, 8_000_000)
+    try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+    check(barred == "Dotkit may not write in speed-locked. Choose another folder." && inside(locked).isEmpty
+        && refusal(folder.appendingPathComponent("keep.txt"), 8_000_000) == "keep.txt is not a folder." && refusal(scratch.appendingPathComponent("nowhere"), 8_000_000) == "nowhere is not a folder."
+        && inside(folder) == ["keep.txt"], "a folder that may not be written in, a file, and a folder that is not there are each refused in plain words")
+    // What a test left behind when the app was quit under it is cleared away by the next one there.
+    let littered = scratch.appendingPathComponent("speed-left", isDirectory: true)
+    let dead = littered.appendingPathComponent(DiskSpeed.folderName + "dead0000", isDirectory: true), other = littered.appendingPathComponent(DiskSpeed.folderName + "notes", isDirectory: true)
+    try? files.createDirectory(at: dead, withIntermediateDirectories: true)
+    try? files.createDirectory(at: other, withIntermediateDirectories: true)
+    try? Data(repeating: 1, count: 1_000_000).write(to: dead.appendingPathComponent("test.bin"))
+    try? Data("mine".utf8).write(to: other.appendingPathComponent("readme.txt"))
+    let swept = try? DiskSpeed.run(in: littered, bytes: 8_000_000)
+    check(swept != nil && inside(littered) == [other.lastPathComponent] && inside(other) == ["readme.txt"], "a test file left by a run that was cut short is removed by the next run there, and a folder that only shares the name is left alone")
+    check(DiskSpeed.short(2847.3) == "2847" && DiskSpeed.short(94.56) == "94.6" && DiskSpeed.short(7.251) == "7.25" && DiskSpeed.sizes.map(\.name) == ["256 MB", "1 GB", "4 GB"]
+        && DiskSpeed.sizes.map(\.bytes) == [256_000_000, 1_000_000_000, 4_000_000_000], "speeds are written short, and the sizes on offer are 256 MB, 1 GB and 4 GB")
 }
