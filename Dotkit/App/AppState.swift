@@ -91,14 +91,14 @@ final class AppState: ObservableObject {
     }
 
     /// The tools used last, newest first.
-    @Published private(set) var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentTools") ?? []
+    @Published private(set) var recent: [String] = AppState.trial ? [] : UserDefaults.standard.stringArray(forKey: "recentTools") ?? []
 
     func show(_ id: String?) {
         if let id {
             recent.removeAll { $0 == id }
             recent.insert(id, at: 0)
             recent = Array(recent.prefix(5))
-            UserDefaults.standard.set(recent, forKey: "recentTools")
+            if !AppState.trial { UserDefaults.standard.set(recent, forKey: "recentTools") }
             // Files that were waiting for a tool go to the one just picked.
             if !held.isEmpty, let tool = Catalog.tool(id) {
                 if let tool = tool as? FileTool {

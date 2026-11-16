@@ -1,40 +1,42 @@
 # Dotkit
 
-48 small tools for the Mac in one app. Free and open source.
+82 small tools for the Mac in one app. Free and open source.
 
 ![The first page](docs/home.png)
 
-![Compress PDF after a run](docs/compress-pdf.png)
+![Organise Pages](docs/organise-pages.png)
+
+![Keyboard Test](docs/keyboard-test.png)
 
 - Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key.
-- Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). Two tools are the exception and say so on their page: Batch Rename, which can be undone, and Find Duplicates, which moves copies to the Trash when you tell it to.
+- Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
 - Only what macOS already has is used. Nothing is downloaded or installed.
 
 Needs macOS 14 or later.
 
 ## The tools
 
-**Images:** Compress Images, Convert Images, Resize Images, Remove Background, Rotate & Flip, Remove Metadata, Colour Picker
+**Images (11):** Compress Images, Convert Images, Resize Images, Crop Images, Remove Background, Rotate & Flip, Watermark, Blur Faces, Remove Metadata, Make Icons, Colour Picker
 
-**PDF:** Merge PDFs, Compress PDF, Split PDF, Images to PDF, PDF to Images, Extract Pages, Rotate PDF, Add Password, Remove Password
+**PDF (15):** Merge PDFs, Compress PDF, Split PDF, Images to PDF, Documents to PDF, PDF to Images, Extract Pages, Rotate PDF, Make Searchable, Page Numbers, Watermark PDF, Add Password, Remove Password, Organise Pages, Sign PDF
 
-**Video & Audio:** Compress Video, Convert Video, Video to GIF, Merge Videos, Mute Video, Extract Audio, Change Speed, Convert Audio
+**Video & Audio (16):** Compress Video, Convert Video, Trim Video, Video to GIF, Crop Video, Rotate Video, Merge Videos, Mute Video, Extract Audio, Transcribe, Change Speed, Grab Frames, GIF to Video, Convert Audio, Trim Audio, Record Screen
 
-**Text:** Extract Text (from pictures, scans and PDFs), Word Counter, Case Converter, Sort Lines
+**Text (7):** Extract Text, Word Counter, Find & Replace, Case Converter, Sort Lines, Markdown, Text to Speech
 
-**Files:** Zip, Unzip, File Checksum, QR Code, Batch Rename, Find Duplicates
+**Files (8):** Zip, Unzip, Lock Folder, File Checksum, QR Code, Batch Rename, Find Duplicates, Large Files
 
-**Mac:** Keep Awake, Speed Test
+**Mac (8):** App Icons, Keep Awake, Speed Test, Keyboard Test, Display Test, Camera & Mic, Uninstall Apps, Login Items
 
-**Developer:** JSON Formatter, Diff Checker, Base64, URL Encode, Regex Tester, JWT Decoder, Timestamp Converter, Hash Generator, Password Generator, UUID Generator, CSV to JSON, Clean Links
+**Developer (17):** JSON Formatter, XML Formatter, Diff Checker, Base64, URL Encode, Regex Tester, JWT Decoder, Timestamp Converter, Hash Generator, Password Generator, UUID Generator, CSV to JSON, YAML to JSON, Plist to JSON, Number Bases, Cron Explainer, Clean Links
 
 ## Using it
 
-Drop files on a tool. Or drop them anywhere on the first page and pick from the tools that take them. Type to search, press Return to open the first match, and Esc to go back. A tool keeps your files and settings while you use another.
+Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop them anywhere on the first page and pick from the tools that take them. Return opens the first match, Esc goes back, and ⌘1 to ⌘8 switch shelves. A tool keeps your files and settings while you use another, and works on several files at once.
 
 ### From Terminal
 
-The app's own program is also a command:
+The app's own program is also a command. 66 of the tools work this way:
 
 ```bash
 /Applications/Dotkit.app/Contents/MacOS/Dotkit list
@@ -49,12 +51,12 @@ The app's own program is also a command:
 ```
 
 ```bash
-echo '{"a":1}' | /Applications/Dotkit.app/Contents/MacOS/Dotkit json-formatter --indent=4
+echo '*/15 9-17 * * 1-5' | /Applications/Dotkit.app/Contents/MacOS/Dotkit cron-explainer
 ```
 
 ### From AI apps
 
-Dotkit can serve its tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
+Dotkit can serve the same 66 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
 
 ```json
 {
@@ -67,7 +69,14 @@ Dotkit can serve its tools to apps that speak the Model Context Protocol, such a
 }
 ```
 
-Then ask in plain words: "compress the videos on my Desktop", "merge these PDFs". The work is done on your Mac. The tools that rename or remove files are not offered this way.
+Then ask in plain words: "compress the videos on my Desktop", "merge these PDFs". The work is done on your Mac. The tools that rename or remove things are not offered this way.
+
+## What macOS will ask you
+
+- **Downloads folder:** the first time a tool saves a file.
+- **Screen recording:** when you pick what Record Screen should record.
+- **Camera and microphone:** when you press Start in Camera & Mic, or record your voice with the screen.
+- **Speech recognition:** for Transcribe on macOS 14 and 15. Later versions do not ask.
 
 ## Build
 
@@ -79,7 +88,7 @@ xcodebuild -project Dotkit.xcodeproj -scheme Dotkit -configuration Release build
 
 ## Check
 
-Every tool is run with no app on files made up for the purpose, and what comes out is read back. Nothing outside the folder you give is touched.
+Every tool is run with no app on files made up for the purpose, and what comes out is read back. Nothing outside the folder you give is written, and nothing goes to the Trash.
 
 ```bash
 swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
@@ -94,14 +103,15 @@ A tool is one file. It says what it is called, what it takes and what settings i
 1. Write the file in the right folder of `Dotkit/Core`. `Images/CompressImages.swift` is a short example for files, `Developer/JSONFormatter.swift` for text.
 2. Add it to that folder's shelf file.
 3. Add checks for it in `Tools/check`.
+4. Work out its icon: `swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/bake/main.swift -o /tmp/dotkit-bake && /tmp/dotkit-bake`
 
 ## Where things are
 
 - `Dotkit/Core/Kit`: what a tool is (`Tool.swift`), and how the dots are drawn (`DotArt.swift`, `DotFont.swift`)
 - `Dotkit/Core/<shelf>`: the tools
-- `Dotkit/UI`: the window: home page, the two kinds of tool page, and the tools with a page of their own
+- `Dotkit/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
 - `Dotkit/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
-- `Tools`: checks, a sheet of every icon, and the app icon
+- `Tools`: checks, a sheet of every icon, the icon bake and the app icon
 
 ## What it does not do
 
@@ -109,6 +119,8 @@ A tool is one file. It says what it is called, what it takes and what settings i
 - Download videos from websites.
 - Open a packed RAR for certain: only ones made by hand could be tried, as nothing on a Mac makes them.
 - Lock a PDF with an accent or an emoji in its password while printing or copying is switched off. The Mac's own PDF reader would not open it.
+- Write out speech in a language your Mac has no speech model for.
+- Record the screen on macOS 14. That needs macOS 15.
 
 ## Licence
 
