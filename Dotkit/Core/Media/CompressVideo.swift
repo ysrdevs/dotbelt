@@ -11,6 +11,8 @@ struct CompressVideo: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Compress"
+    /// The video chip takes a few films at once, not dozens.
+    let lanes = 3
     let doing = "Compressing"
     let options = [
         Option(key: "quality", label: "Quality", kind: .pick([("high", "High"), ("balanced", "Balanced"), ("small", "Small")]), start: "balanced"),

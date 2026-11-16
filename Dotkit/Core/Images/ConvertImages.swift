@@ -36,6 +36,10 @@ struct ConvertImages: EachFileTool {
         ]
     }
 
+    func lanes(for job: Job) -> Int {
+        ImageKinds.lanes(writing: [ConvertImages.kinds.first { $0.value == job.settings["format"] }?.type])
+    }
+
     func make(_ input: URL, _ job: Job) throws -> Output {
         guard let kind = ConvertImages.kinds.first(where: { $0.value == job.settings["format"] }) ?? ConvertImages.kinds.first else {
             throw Problem("This Mac cannot save pictures.")

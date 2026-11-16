@@ -26,6 +26,13 @@ enum ImageKinds {
         (CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }
     )
 
+    /// How many pictures to work on at once when these kinds may be written. HEIC and AVIF are made
+    /// by the video chip, which takes a lot of memory for each picture it has in hand and is no
+    /// quicker with more, so they get a few lanes. 0 leaves it to the job.
+    static func lanes(writing kinds: [UTType?]) -> Int {
+        kinds.contains { $0 == .heic || $0?.identifier == "public.avif" || $0?.identifier == "public.heics" } ? 6 : 0
+    }
+
     /// The ending a picture file of this kind should have: the original's own when the kind has not
     /// changed, and "jpg" rather than "jpeg".
     static func ending(_ type: UTType, like input: URL? = nil) -> String {

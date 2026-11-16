@@ -20,6 +20,10 @@ struct RemoveMetadata: EachFileTool {
         ),
     ]
 
+    func lanes(for job: Job) -> Int {
+        ImageKinds.lanes(writing: job.inputs.map(\.kind))
+    }
+
     func make(_ input: URL, _ job: Job) throws -> Output {
         guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), let from = CGImageSourceGetType(source) as String?,
               CGImageSourceGetCount(source) > 0

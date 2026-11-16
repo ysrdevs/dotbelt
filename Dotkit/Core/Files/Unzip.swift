@@ -9,6 +9,8 @@ struct Unzip: EachFileTool {
     )
     let accepts: [UTType] = Unzip.endings.compactMap { UTType(filenameExtension: $0) }
     let verb = "Unzip"
+    /// Mostly reading and writing the disk.
+    let lanes = 4
     let doing = "Unzipping"
 
     /// The endings of the archives that bsdtar on this Mac is known to open. A tar squeezed with

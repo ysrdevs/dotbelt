@@ -10,6 +10,8 @@ struct VideoToGIF: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Make GIF"
+    /// Every frame of a GIF is held in memory until it is written.
+    let lanes = 2
     let doing = "Making GIF"
     let options = [
         Option(

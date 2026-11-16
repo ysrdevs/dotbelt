@@ -10,6 +10,8 @@ struct MuteVideo: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Mute"
+    /// Mostly reading and writing the disk.
+    let lanes = 4
     let doing = "Muting"
 
     func make(_ input: URL, _ job: Job) throws -> Output {

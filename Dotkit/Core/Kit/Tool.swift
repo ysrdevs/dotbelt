@@ -127,6 +127,8 @@ final class Job {
     private let lock = NSLock()
     private var taken: Set<String> = []
     private var base = 0.0, span = 1.0
+    /// The whole job, when this is the share of it handed to one file by `each`.
+    private var whole: Job?
 
     init(
         inputs: [URL], settings: Settings, folder: URL,
@@ -162,6 +164,8 @@ final class Job {
     /// A free place for a new file: "name.ext", or "name 2.ext" when that is taken. `inside` names a
     /// folder within the output folder, made if needed, for tools that make many files from one.
     func place(_ name: String, _ ext: String, inside: String? = nil) -> URL {
+        // Names are given out by the whole job, so two files worked on at once never get the same one.
+        if let whole { return whole.place(name, ext, inside: inside) }
         lock.lock()
         defer { lock.unlock() }
         var home = folder
@@ -192,9 +196,107 @@ final class Job {
         return url
     }
 
+    /// Works through the files, up to `lanes` of them at once (0 is one for each core this Mac can
+    /// spare), and gives the results back in the order of the files. A file that fails does not stop
+    /// the others. `work` gets a job of its own for each file, whose progress is that file's alone.
+    func each(lanes: Int = 0, _ work: (URL, Job) throws -> Output) throws -> [Output] {
+        let count = inputs.count
+        let width = max(1, min(count, lanes > 0 ? lanes : Job.spare))
+        let tally = Tally(count: count, report: report)
+        var outputs = [Output?](repeating: nil, count: count)
+        var next = 0, halted = false
+        let turn = NSLock()
+
+        func lane() {
+            while true {
+                turn.lock()
+                let index = next
+                next += 1
+                let stop = halted
+                turn.unlock()
+                guard index < count, !stop, !stopped() else { return }
+                let input = inputs[index]
+                let mine = Job(inputs: inputs, settings: settings, folder: folder, report: { fraction, _ in
+                    tally.set(index, fraction)
+                }, stopped: stopped)
+                mine.whole = self
+                tally.begin()
+                var output: Output?
+                autoreleasepool {
+                    do {
+                        output = try work(input, mine)
+                    } catch is Stopped {
+                        turn.lock()
+                        halted = true
+                        turn.unlock()
+                    } catch {
+                        output = Output(source: input, note: error.localizedDescription, failed: true)
+                    }
+                }
+                guard let output else { return }
+                turn.lock()
+                outputs[index] = output
+                turn.unlock()
+                tally.set(index, 1)
+            }
+        }
+
+        if width == 1 {
+            lane()
+        } else {
+            DispatchQueue.concurrentPerform(iterations: width) { _ in lane() }
+        }
+        if halted || stopped() { throw Stopped() }
+        progress(1)
+        return outputs.compactMap { $0 }
+    }
+
+    /// How many files to work on at once when a tool does not say: one for each core, but no more than
+    /// one for every two gigabytes of memory, so a small Mac is not filled up.
+    static let spare: Int = {
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let room = Int(ProcessInfo.processInfo.physicalMemory / 2_147_483_648)
+        return max(2, min(cores, room))
+    }()
+
     private static func clean(_ name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         return cleaned.isEmpty ? "Untitled" : cleaned
+    }
+}
+
+/// Adds up how far along each file of a job is, when several are worked on at once.
+private final class Tally {
+    private let lock = NSLock()
+    private var parts: [Double]
+    private var begun = 0
+    private let report: (Double, String) -> Void
+
+    init(count: Int, report: @escaping (Double, String) -> Void) {
+        parts = Array(repeating: 0, count: count)
+        self.report = report
+    }
+
+    /// Counts one more file as started.
+    func begin() {
+        lock.lock()
+        begun += 1
+        tell()
+        lock.unlock()
+    }
+
+    func set(_ index: Int, _ fraction: Double) {
+        lock.lock()
+        parts[index] = max(parts[index], min(max(fraction, 0), 1))
+        tell()
+        lock.unlock()
+    }
+
+    private func tell() {
+        guard !parts.isEmpty else { return }
+        // Just short of the end until the job itself says it is done.
+        let sum = parts.reduce(0, +) / Double(parts.count)
+        report(min(sum, 0.999), "\(begun) of \(parts.count)")
     }
 }
 
@@ -224,27 +326,24 @@ extension FileTool {
     var least: Int { 1 }
 }
 
-/// A file tool that turns each file into a result of its own, one after another. A file that fails does
-/// not stop the others.
+/// A file tool that turns each file into a result of its own. A file that fails does not stop the
+/// others. Several files are worked on at once, so `make` runs on many threads at the same time: it
+/// must keep nothing between calls but what it reads from the job.
 protocol EachFileTool: FileTool {
+    /// How many files to work on at once. 0, the usual, is one for each core. Give a small number for
+    /// work that fills memory or keeps every core busy by itself, and 1 for work that must go in turn.
+    var lanes: Int { get }
+    /// The same, for a tool where it depends on the files or the settings of the job.
+    func lanes(for job: Job) -> Int
     func make(_ input: URL, _ job: Job) throws -> Output
 }
 
 extension EachFileTool {
+    var lanes: Int { 0 }
+    func lanes(for job: Job) -> Int { lanes }
+
     func run(_ job: Job) throws -> [Output] {
-        var outputs: [Output] = []
-        for (index, input) in job.inputs.enumerated() {
-            try job.check()
-            do {
-                outputs.append(try job.part(index, of: job.inputs.count) { try make(input, job) })
-            } catch is Stopped {
-                throw Stopped()
-            } catch {
-                outputs.append(Output(source: input, note: error.localizedDescription, failed: true))
-            }
-        }
-        job.progress(1)
-        return outputs
+        try job.each(lanes: lanes(for: job)) { input, part in try make(input, part) }
     }
 }
 

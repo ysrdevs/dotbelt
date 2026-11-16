@@ -23,6 +23,10 @@ struct RotateImages: EachFileTool {
         ),
     ]
 
+    func lanes(for job: Job) -> Int {
+        ImageKinds.lanes(writing: job.inputs.map(\.kind))
+    }
+
     func make(_ input: URL, _ job: Job) throws -> Output {
         let turn = job.settings["turn"], flip = job.settings["flip"]
         let flips = flip == "sideways" || flip == "upside"

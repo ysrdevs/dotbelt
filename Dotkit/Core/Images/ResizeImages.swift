@@ -25,6 +25,10 @@ struct ResizeImages: EachFileTool {
         Option(key: "larger", label: "Allow enlarging", kind: .toggle, start: "no"),
     ]
 
+    func lanes(for job: Job) -> Int {
+        ImageKinds.lanes(writing: job.inputs.map(\.kind))
+    }
+
     func make(_ input: URL, _ job: Job) throws -> Output {
         guard let old = Picture.size(input) else { throw Problem("This is not a picture that can be opened.") }
         let new = try ResizeImages.size(from: old, job.settings)

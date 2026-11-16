@@ -10,6 +10,8 @@ struct ConvertVideo: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Convert"
+    /// The video chip takes a few films at once, not dozens.
+    let lanes = 3
     let doing = "Converting"
     let options = [
         Option(key: "container", label: "Save as", kind: .pick([("mp4", "MP4"), ("mov", "MOV"), ("m4v", "M4V")]), start: "mp4"),
