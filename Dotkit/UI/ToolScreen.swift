@@ -67,6 +67,7 @@ enum Screens {
         case "web-page-to-pdf": WebPageScreen()
         case "large-files": LargeFilesScreen()
         case "text-to-speech": SpeakScreen()
+        case "redact-image": RedactImageScreen()
         default:
             Text("This tool has no screen yet.")
                 .foregroundStyle(Ink.secondary)

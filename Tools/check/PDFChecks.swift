@@ -23,7 +23,7 @@ func checkPDF() {
     // What the tools say about themselves
     do {
         // The tools of the first round; those added since say what they are in their own checks below.
-        let tools = PDFShelf.tools.compactMap { $0 as? FileTool }.filter { !newTools.contains($0.info.id) }
+        let tools = PDFShelf.tools.compactMap { $0 as? FileTool }.filter { !newTools.contains($0.info.id) && !cropAndRedact.contains($0.info.id) }
         check(tools.count == 9 && tools.allSatisfy { $0.info.summary.count <= 60 && !$0.verb.isEmpty && $0.doing != "Working" }, "every PDF tool has a short summary, a word for its button and a word for while it works")
         check(tools.allSatisfy { $0.accepts == ($0.info.id == "images-to-pdf" ? [.image] : [.pdf]) } && ImagesToPDF().together && ImagesToPDF().least == 1, "Images to PDF takes pictures, one or more, all into one result; the rest take PDFs")
         let short = tools.allSatisfy { tool in
@@ -60,6 +60,8 @@ func checkPDF() {
     checkLinksKept()
     checkOffice()
     checkWebPages()
+    checkCropPDF()
+    checkRedactPDF()
 }
 
 // MARK: - What the checks below share
@@ -2384,4 +2386,436 @@ private func checkWebPages() {
     check(lanes.made.count == 6 && lanes.made.allSatisfy { $0?.pages == saved?.pages && words($0?.file) == text } && Set(lanes.made.compactMap { $0?.file.lastPathComponent }).count == 6, "six pages loaded at once away from the main thread, as the app does it, each come out whole under a name of its own")
     check(everything(folder).allSatisfy { $0.hasSuffix(".pdf") } && leftovers() == before, "nothing is in the folder but PDFs, and no temporary file is left over")
     site.stop()
+// MARK: - Crop PDF and Redact PDF
+
+private let cropAndRedact: Set<String> = ["crop-pdf", "redact-pdf"]
+
+/// The part of each page of a PDF that is shown, measured on the page's own sheet.
+private func crops(_ url: URL?) -> [CGRect] {
+    guard let url, let document = PDFDocument(url: url) else { return [] }
+    return (0..<document.pageCount).map { document.page(at: $0)?.bounds(for: .cropBox) ?? .zero }
+}
+
+private func near(_ one: CGRect?, _ other: CGRect, within slack: CGFloat = 1.5) -> Bool {
+    guard let one else { return false }
+    return abs(one.minX - other.minX) <= slack && abs(one.minY - other.minY) <= slack && abs(one.maxX - other.maxX) <= slack && abs(one.maxY - other.maxY) <= slack
+}
+
+private func spelled(_ boxes: [CGRect]) -> String {
+    boxes.map { "\(Int($0.minX.rounded())),\(Int($0.minY.rounded())) \(Int($0.width.rounded()))x\(Int($0.height.rounded()))" }.joined(separator: " | ")
+}
+
+/// A PDF of US Letter pages, each with one dark block on it, measured from the bottom left. A page
+/// given no block is left empty. `paper` colours the whole of every page first.
+private func blocks(_ name: String, _ blocks: [CGRect?], paper: CGColor? = nil, sheet: CGSize = CGSize(width: 612, height: 792)) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    var box = CGRect(origin: .zero, size: sheet)
+    let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+    for block in blocks {
+        context.beginPDFPage(nil)
+        if let paper {
+            context.setFillColor(paper)
+            context.fill(box)
+        }
+        if let block {
+            context.setFillColor(CGColor(srgbRed: 0.05, green: 0.1, blue: 0.4, alpha: 1))
+            context.fill(block)
+        }
+        context.endPDFPage()
+    }
+    context.closePDF()
+    return url
+}
+
+/// A PDF written by hand whose four pages each have the same dark block, 200 by 250 at 150, 300 on the
+/// sheet: the first as it is, the second turned a quarter turn, the third turned three quarters on a
+/// sheet that does not start at 0, 0 and is already cropped, the fourth upside down.
+private func turned(_ name: String) -> URL {
+    func stream(_ text: String) -> String { "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream" }
+    let block = stream("0.05 0.1 0.4 rg 150 300 200 250 re f")
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Rotate 270 /MediaBox [50 -100 662 692] /CropBox [100 0 500 600] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Rotate 180 >>",
+        block,
+    ]
+    var out = Data("%PDF-1.4\n".utf8), offsets: [Int] = []
+    for (index, body) in objects.enumerated() {
+        offsets.append(out.count)
+        out.append(Data("\(index + 1) 0 obj\n\(body)\nendobj\n".utf8))
+    }
+    var table = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+    for offset in offsets { table += String(format: "%010d 00000 n \n", offset) }
+    table += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(out.count)\n%%EOF\n"
+    out.append(Data(table.utf8))
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? out.write(to: url)
+    return url
+}
+
+/// How far what is printed on a page stands from each edge of what is shown, in points: left, top,
+/// right and bottom of the page as it is seen.
+private func margins(_ url: URL?, page: Int = 1) -> [Int] {
+    guard let sheet = shown(url, page: page), let ink = sheet.ink else { return [] }
+    return [ink.left, ink.top, sheet.width - 1 - ink.right, sheet.height - 1 - ink.bottom]
+}
+
+/// A page of a PDF with its crop undone, drawn whole.
+private func uncropped(_ url: URL?, page index: Int) -> Bitmap? {
+    guard let url, let document = PDFDocument(url: url), let page = document.page(at: index) else { return nil }
+    page.setBounds(page.bounds(for: .mediaBox), for: .cropBox)
+    guard let image = PDFToImages.picture(of: page, dots: 72) else { return nil }
+    return canvas(image.width, image.height) { $0.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)) }
+}
+
+private func checkCropPDF() {
+    section("Crop PDF")
+    let tool = CropPDF()
+    let first = CGRect(x: 100, y: 200, width: 300, height: 400), second = CGRect(x: 140, y: 150, width: 320, height: 300), third = CGRect(x: 120, y: 260, width: 200, height: 420)
+    let three = blocks("crop.pdf", [first, second, third]), odd = turned("crop-turned.pdf"), hand = handmade("crop-hand.pdf"), newer = modern("crop-modern.pdf")
+    let empty = blocks("crop-empty.pdf", [nil]), gap = blocks("crop-gap.pdf", [first, nil, second])
+    let yellow = blocks("crop-yellow.pdf", [first], paper: CGColor(srgbRed: 1, green: 0.9, blue: 0.3, alpha: 1)), full = scan("crop-full.pdf", pages: 1)
+    let small = blocks("crop-small.pdf", [CGRect(x: 80, y: 80, width: 40, height: 40)], sheet: CGSize(width: 200, height: 200))
+    let locked = Fixture.pdf("crop-locked.pdf", pages: 2, password: "secret"), broken = Fixture.text("crop-not.pdf", "hello"), bound = limited("crop-limited.pdf")
+    let long = blocks("crop-long.pdf", (0..<40).map { CGRect(x: 100 + $0, y: 200, width: 300, height: 300) })
+    let dozen = (1...12).map { number in Fixture.pdf("crop-crowd-\(number).pdf", pages: 1 + number % 3) { page in "Crowd \(number) \(page + 1)" } }
+    let kept = Kept([three, odd, hand, newer, empty, gap, yellow, full, small, locked, broken, bound, long] + dozen)
+
+    func offered(_ how: String) -> [String] {
+        let settings = Settings(for: tool.options, ["how": how])
+        return tool.options.filter { $0.when?(settings) ?? true }.map(\.key)
+    }
+    check(tool.options.map(\.key) == ["how", "room", "amount", "same"] && offered("trim") == ["how", "room", "same"] && offered("cut") == ["how", "amount"] && Settings(for: tool.options).flag("same"), "Crop PDF asks how, and then only what applies: room and \"same for every page\" (on to begin with) for Trim, an amount for Cut")
+    check(tool.info.summary.count <= 60 && tool.verb == "Crop" && tool.doing == "Cropping" && tool.accepts == [.pdf] && !tool.together && tool.options.first?.hint?.contains("stays in the file") == true, "it says in a few words that what is cropped off stays in the file: \(tool.options.first?.hint ?? "")")
+
+    // Trim, the same box for every page: the one that fits them all, with ten points of room.
+    let usual = go(tool, [three]).first
+    let all = first.union(second).union(third).insetBy(dx: -10, dy: -10), boxes = crops(usual?.file)
+    print("     three pages printed at \(spelled([first, second, third])) are all shown as \(spelled(boxes))")
+    check(usual?.note == "3 pages cropped" && usual?.file?.lastPathComponent == "crop.pdf" && boxes.count == 3 && boxes.allSatisfy { near($0, all) }, "Trim crops every page to the box that fits what is printed on all of them, with ten points of room: \(spelled([all])) wanted")
+    check(Set(boxes.map { spelled([$0]) }).count == 1 && pageSizes(usual?.file) == ["612x792", "612x792", "612x792"], "every page gets the very same box, and the sheets themselves keep their size")
+    check(starts(usual?.file, with: three), "nothing is taken out: the new file starts with every byte of the old one (\(three.bytes) of \(usual?.file?.bytes ?? 0) bytes)")
+    let back = (0..<3).map { uncropped(usual?.file, page: $0)?.distance(to: uncropped(three, page: $0)) ?? 255 }
+    check(back == [0, 0, 0], "and with the crop undone each page is whole again, dot for dot")
+
+    // Each page by itself, and the room left.
+    let each = go(tool, [three], ["same": "no"]).first, own = crops(each?.file)
+    check(each?.note == "3 pages cropped" && own.count == 3 && zip(own, [first, second, third]).allSatisfy { near($0, $1.insetBy(dx: -10, dy: -10)) }, "with \"same\" off each page is cropped to what is printed on it: \(spelled(own))")
+    check((1...3).allSatisfy { margins(each?.file, page: $0).allSatisfy { (9...11).contains($0) } }, "as it is shown, the print then stands ten points from every edge: \(margins(each?.file))")
+    let tight = crops(go(tool, [three], ["same": "no", "room": "0"]).first?.file), loose = crops(go(tool, [three], ["same": "no", "room": "36"]).first?.file)
+    check(tight.count == 3 && near(tight[0], first, within: 1) && loose.count == 3 && near(loose[0], first.insetBy(dx: -36, dy: -36)), "Room sets how much is left round the print: none at 0, half an inch at 36")
+
+    // Turned pages, and one that is cropped already and whose sheet does not start at 0, 0.
+    let block = CGRect(x: 150, y: 300, width: 200, height: 250)
+    let turnedEach = go(tool, [odd], ["same": "no"]).first?.file, found = crops(turnedEach)
+    check(found.count == 4 && found.allSatisfy { near($0, block.insetBy(dx: -10, dy: -10)) } && turns(turnedEach) == [0, 90, 270, 180], "a turned page, an upside down one and one already cropped are each cropped to their print: \(spelled(found))")
+    check((1...4).allSatisfy { margins(turnedEach, page: $0).allSatisfy { (9...11).contains($0) } } && starts(turnedEach, with: odd), "and shown with ten points round it whichever way up: \((1...4).map { margins(turnedEach, page: $0) })")
+    let sizes = { (file: URL?) in (1...4).map { number in shown(file, page: number).map { [$0.width, $0.height] } ?? [] } }
+    let before = sizes(odd), after = sizes(go(tool, [odd]).first?.file)
+    let lost = zip(before, after).map { was, now in was.count == 2 && now.count == 2 ? [was[0] - now[0], was[1] - now[1]] : [] }
+    print("     turned pages as seen: \(before) became \(after)")
+    check(Set(lost.map { "\($0)" }).count == 1 && lost.first.map { $0.count == 2 && $0[0] > 100 && $0[1] > 100 } == true, "with \"same\" on, as much comes off the sides of every page as it is seen: \(lost.first ?? []) points off each")
+
+    // Words, links, form fields, notes and the outline.
+    let tied = go(tool, [hand], ["same": "no"]).first?.file
+    check(ties(tied) == handmadeTies && words(tied) == words(hand) && turns(tied) == [0, 90, 0] && starts(tied, with: hand), "words, links, the form field, the note and the outline all stay: \(ties(tied))")
+    let shownField = PDFDocument(url: tied ?? hand)
+    check(crops(tied).first.map { (385...400).contains($0.minY) } == true && shownField?.page(at: 0)?.annotation(at: CGPoint(x: 110, y: 410))?.fieldName == "name", "a form field counts as print: the first page is cropped down to what its field shows, not past it, and the field still works: \(spelled(Array(crops(tied).prefix(1))))")
+    let packed = go(tool, [newer], ["same": "no"]).first?.file
+    check(starts(packed, with: newer) && words(packed) == words(newer) && turns(packed) == [0, 270] && crops(packed).allSatisfy { $0.width < 500 && $0.height < 200 }, "a PDF of the newer kind, packed and squeezed, is added to the same way: \(spelled(crops(packed)))")
+
+    // Cut: the same off every side.
+    let cut = go(tool, [odd], ["how": "cut", "amount": "20"]).first, off = 20 * 72 / 25.4
+    check(cut?.note == "4 pages cropped" && zip(crops(cut?.file), crops(odd)).allSatisfy { near($0, $1.insetBy(dx: off, dy: off), within: 0.1) } && crops(cut?.file).count == 4, "Cut takes the same off every side of every page: 20 mm is \(String(format: "%.1f", off)) points, \(spelled(crops(cut?.file)))")
+    let much = watched(tool, [small], ["how": "cut", "amount": "50"])
+    check(much.made?.first?.failed == true && much.made?.first?.note == "50 mm off every side would leave nothing of page 1. Choose less." && listing(much.folder).isEmpty, "cutting more than a page has is refused: \(much.made?.first?.note ?? "")")
+
+    // Pages with nothing on them, pages printed to their edges, and coloured paper.
+    let nothing = go(tool, [empty]).first
+    check(nothing?.note == "No margins to trim" && nothing?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: empty)), "a PDF of one empty page goes through as it is, noted \"No margins to trim\"")
+    let alone = go(tool, [gap], ["same": "no"]).first, evened = go(tool, [gap]).first
+    check(alone?.note == "2 pages cropped" && crops(alone?.file).count == 3 && near(crops(alone?.file)[1], CGRect(x: 0, y: 0, width: 612, height: 792), within: 0.01), "an empty page among others is left as it is when each page is cropped by itself")
+    check(evened?.note == "3 pages cropped" && Set(crops(evened?.file).map { spelled([$0]) }).count == 1, "and with \"same\" on it gets the box the others get, so the document stays even")
+    let bleed = go(tool, [full]).first
+    check(bleed?.note == "No margins to trim" && bleed?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: full)), "a page printed right to its edges has no margin and is left as it is")
+    let paper = crops(go(tool, [yellow]).first?.file)
+    check(paper.count == 1 && near(paper[0], first.insetBy(dx: -10, dy: -10)), "on coloured paper the paper is not taken for print: \(spelled(paper))")
+
+    let limits = go(tool, [bound]).first
+    print("     a PDF limited by its owner: \(limits?.note ?? "")")
+    check(limits?.note == "3 pages cropped" && isLimited(limits?.file) && crops(limits?.file).count == 3 && crops(limits?.file).allSatisfy { $0.width < 600 } && words(limits?.file) == words(bound), "a PDF limited by its owner cannot be added to, so macOS writes its pages again, cropped, with its limits kept")
+    let mixed = go(tool, [locked, broken, three])
+    check(mixed.count == 3 && mixed[0].note == "crop-locked.pdf needs a password. Unlock it first." && mixed[1].failed && mixed[1].note.contains("is not a PDF") && !mixed[2].failed, "a locked PDF and a file that is no PDF fail by themselves and the rest carry on")
+    let halted = watched(tool, [long], stopAfter: 6)
+    check(halted.error is Stopped && listing(halted.folder).isEmpty, "stopped part way, it leaves nothing behind")
+    check(crowd(tool, dozen, ["same": "no"]), "a dozen PDFs cropped at once each come out as they do alone")
+    check(kept.same, "Crop PDF leaves the originals alone")
+}
+
+/// A PDF written out by hand, with something to hide in every place a PDF keeps words. Its letters are
+/// spelled out plainly in the file, as many PDFs spell them, so that a search of the file's bytes finds
+/// them. Four pages: the first names Maria Keller twice, with a phone number and an email address; the
+/// second, turned on its side, and the fourth have nothing to hide; the third, cropped and squeezed,
+/// names Keller. Also holding the name: the title and author, a sheet of XML that repeats the title, an
+/// outline entry, a note, a form field with what it shows, a link that writes to her, and a draft of a
+/// page that nothing points at any more. Not holding it: a second form field, two more links, a note
+/// on the second page and a second outline entry.
+private func confidential(_ name: String) -> URL {
+    func plain(_ text: String, _ facts: String = "") -> Data { Data("<< \(facts) /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream".utf8) }
+    func tight(_ text: String) -> Data {
+        let packed = squeezed(Data(text.utf8))
+        return Data("<< /Filter /FlateDecode /Length \(packed.count) >>\nstream\n".utf8) + packed + Data("\nendstream".utf8)
+    }
+    let first = """
+    BT /F1 30 Tf 100 700 Td (Invoice for Maria Keller) Tj ET
+    BT /F1 12 Tf 100 650 Td (Call Maria Keller on +1 \\(415\\) 555-0132 or write to maria@example.com today) Tj ET
+    BT /F1 12 Tf 100 620 Td (Total due 1,250.00 by Friday) Tj ET
+    """
+    let sheet = "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>Report for Maria Keller</dc:title></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>"
+    let objects: [Data] = [
+        Data("<< /Type /Catalog /Pages 2 0 R /Outlines 15 0 R /Metadata 21 0 R /AcroForm << /Fields [13 0 R 25 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 3 0 R >> >> >> >>".utf8),
+        Data("<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R 20 0 R] /Count 4 /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >>".utf8),
+        Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Annots [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 25 0 R] >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Rotate 90 /Annots [19 0 R] >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 9 0 R /MediaBox [50 -100 662 692] /CropBox [100 0 500 600] >>".utf8),
+        plain(first),
+        plain("BT /F1 30 Tf 100 700 Td (Nothing private here) Tj ET"),
+        tight("BT /F1 30 Tf 130 500 Td (Keller signed here) Tj ET"),
+        Data("<< /Type /Annot /Subtype /Link /Rect [100 560 300 590] /Border [0 0 0] /Dest [6 0 R /Fit] >>".utf8),
+        Data("<< /Type /Annot /Subtype /Link /Rect [100 500 300 540] /Border [0 0 0] /A << /S /URI /URI (mailto:maria@example.com) >> >>".utf8),
+        Data("<< /Type /Annot /Subtype /Link /Rect [100 450 300 480] /Border [0 0 0] /A << /S /URI /URI (https://dotkit.test/) >> >>".utf8),
+        Data("<< /Type /Annot /Subtype /Widget /FT /Tx /T (client) /V (Maria Keller) /Rect [100 400 300 424] /F 4 /P 4 0 R /DA (/Helv 12 Tf 0 g) /AP << /N 22 0 R >> >>".utf8),
+        Data("<< /Type /Annot /Subtype /Text /Rect [400 560 420 580] /Contents (Ask Keller about this) /F 4 >>".utf8),
+        Data("<< /Type /Outlines /First 16 0 R /Last 17 0 R /Count 2 >>".utf8),
+        Data("<< /Title (Keller account) /Parent 15 0 R /Next 17 0 R /Dest [4 0 R /Fit] >>".utf8),
+        Data("<< /Title (Summary) /Parent 15 0 R /Prev 16 0 R /Dest [6 0 R /Fit] >>".utf8),
+        Data("<< /Title (Report for Maria Keller) /Author (Maria Keller) /Subject (Quarterly figures) /CreationDate (D:20260102030405Z) >>".utf8),
+        Data("<< /Type /Annot /Subtype /Text /Rect [400 600 420 620] /Contents (A plain note) /F 4 >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 23 0 R >>".utf8),
+        plain(sheet, "/Type /Metadata /Subtype /XML"),
+        plain("BT /Helv 12 Tf 2 7 Td (Maria Keller) Tj ET", "/Type /XObject /Subtype /Form /BBox [0 0 200 24] /Resources << /Font << /Helv 3 0 R >> >>"),
+        plain("BT /F1 30 Tf 100 700 Td (Closing remarks only) Tj ET"),
+        plain("BT /F1 12 Tf 100 100 Td (Old draft about Maria Keller) Tj ET"),
+        Data("<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V (Lisbon) /Rect [100 360 300 384] /F 4 /P 4 0 R /DA (/Helv 12 Tf 0 g) >>".utf8),
+    ]
+    return bound(objects, as: name, trailer: "/Root 1 0 R /Info 18 0 R")
+}
+
+/// Numbered objects made into a PDF file, the old way: the objects, then a plain table of where they are.
+private func bound(_ objects: [Data], as name: String, trailer: String = "/Root 1 0 R") -> URL {
+    var out = Data("%PDF-1.4\n".utf8), offsets: [Int] = []
+    for (index, body) in objects.enumerated() {
+        offsets.append(out.count)
+        out.append(Data("\(index + 1) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8))
+    }
+    var table = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+    for offset in offsets { table += String(format: "%010d 00000 n \n", offset) }
+    table += "trailer\n<< /Size \(objects.count + 1) \(trailer) >>\nstartxref\n\(out.count)\n%%EOF\n"
+    out.append(Data(table.utf8))
+    let url = Fixture.folder.appendingPathComponent(name)
+    try? out.write(to: url)
+    return url
+}
+
+/// A PDF as an app makes one, its letters kept in a form of the font's own: three US Letter pages of
+/// typed paragraphs. The third also has a large photograph on it.
+private func letter(_ name: String, _ pages: [String]) -> URL {
+    let url = Fixture.folder.appendingPathComponent(name)
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+    for (index, words) in pages.enumerated() {
+        context.beginPDFPage(nil)
+        if index == 2 { context.draw(Fixture.drawing(width: 1500, height: 1500), in: CGRect(x: 56, y: 80, width: 500, height: 500)) }
+        let text = NSAttributedString(string: words, attributes: [.font: NSFont(name: "Times New Roman", size: 15) ?? .systemFont(ofSize: 15), .foregroundColor: NSColor.black])
+        CTFrameDraw(CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(text), CFRange(location: 0, length: 0), CGPath(rect: CGRect(x: 56, y: 600, width: 500, height: 140), transform: nil), nil), context)
+        context.endPDFPage()
+    }
+    context.closePDF()
+    return url
+}
+
+/// Where any of `words` can still be found in a PDF file, capitals or not: in its bytes as they stand,
+/// spelled either of the two ways a PDF spells text, or in any stream of it once that is unpacked.
+private func traces(of words: [String], in url: URL?) -> [String] {
+    guard let url, let data = try? Data(contentsOf: url) else { return ["the file cannot be read"] }
+    func lowered(_ data: Data) -> Data { Data(data.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }) }
+    func spellings(_ word: String) -> [Data] { [Data(word.lowercased().utf8), word.lowercased().data(using: .utf16BigEndian) ?? Data()] }
+    var found: [String] = []
+    let whole = lowered(data)
+    for word in words where spellings(word).contains(where: { whole.range(of: $0) != nil }) { found.append("\(word) in the file") }
+    guard let parts = try? PDFParts(data) else { return found + ["the file cannot be taken apart"] }
+    for number in 1..<parts.free {
+        guard let part = try? parts.object(number), let facts = part.value.table, let packed = part.data, facts["Filter"] != nil,
+              let plain = try? parts.unpacked(facts, packed)
+        else { continue }
+        let unpacked = lowered(plain)
+        for word in words where spellings(word).contains(where: { unpacked.range(of: $0) != nil }) { found.append("\(word) in part \(number) unpacked") }
+    }
+    return found
+}
+
+/// What a page of a PDF is made from, as it is written in the file: its own entry, and the bytes of
+/// each stream of drawing instructions it has, still packed.
+private func makings(_ url: URL?, page index: Int) -> (entry: Data, streams: [Data])? {
+    guard let url, let data = try? Data(contentsOf: url), let parts = try? PDFParts(data), let pages = try? parts.pages(), index < pages.count else { return nil }
+    var contents: [PDFValue] = []
+    switch pages[index].facts["Contents"] {
+    case .ref(let number, let generation)?: contents = parts.resolved(.ref(number, generation))?.items ?? [.ref(number, generation)]
+    case .array(let items)?: contents = items
+    default: break
+    }
+    let streams = contents.compactMap { item -> Data? in
+        guard case .ref(let number, _) = item else { return nil }
+        return (try? parts.object(number))?.data
+    }
+    return (PDFValue.table(pages[index].facts).written, streams)
+}
+
+/// Whether a page is in the new file byte for byte as it was in the old one: its entry reads the same,
+/// its drawing instructions are the same bytes, and those bytes stand in the new file unbroken.
+private func untouched(_ made: URL?, _ original: URL, page index: Int) -> Bool {
+    guard let now = makings(made, page: index), let was = makings(original, page: index), let made, let bytes = try? Data(contentsOf: made) else { return false }
+    return now.entry == was.entry && now.streams == was.streams && !was.streams.isEmpty && was.streams.allSatisfy { bytes.range(of: $0) != nil }
+}
+
+/// Where stretches of a page's text stand, on the page's own sheet: the box of each line they run over.
+private func spots(of words: [String], in url: URL, page index: Int) -> [CGRect] {
+    guard let document = PDFDocument(url: url), let page = document.page(at: index), let text = page.string as NSString? else { return [] }
+    var found: [CGRect] = []
+    for word in words {
+        var from = 0
+        while true {
+            let range = text.range(of: word, options: [], range: NSRange(location: from, length: text.length - from))
+            guard range.location != NSNotFound else { break }
+            found += (page.selection(for: range)?.selectionsByLine() ?? []).map { $0.bounds(for: page) }
+            from = range.location + range.length
+        }
+    }
+    return found
+}
+
+/// How much of a box on a page is black, from 0 to 1. The box is on the page's own sheet, and the
+/// page is one that is not turned.
+private func blackness(_ url: URL?, page number: Int, _ box: CGRect, crop: CGRect = CGRect(x: 0, y: 0, width: 612, height: 792)) -> Double {
+    guard let sheet = shown(url, page: number, dots: 144) else { return -1 }
+    // Two dots to the point, counted from the top left of what is shown; a dot's width in from each edge.
+    let left = Int(((box.minX - crop.minX) * 2).rounded(.up)) + 2, right = Int(((box.maxX - crop.minX) * 2).rounded(.down)) - 2
+    let top = Int(((crop.maxY - box.maxY) * 2).rounded(.up)) + 2, bottom = Int(((crop.maxY - box.minY) * 2).rounded(.down)) - 2
+    guard right > left, bottom > top else { return -1 }
+    var black = 0, all = 0
+    for y in top..<bottom { for x in left..<right { all += 1; if sheet.at(x, y).allSatisfy({ $0 < 24 }) { black += 1 } } }
+    return Double(black) / Double(all)
+}
+
+private func checkRedactPDF() {
+    section("Redact PDF")
+    let tool = RedactPDF()
+    let secret = confidential("redact.pdf"), newer = modern("redact-modern.pdf")
+    let typed = letter("redact-typed.pdf", [
+        "The quarterly report was prepared for the board by Maria\nKeller and reviewed by Dr. Li Wei before it went out. Questions go to maria.keller@example.com or +1 (415) 555-0132.",
+        "Nothing on this sheet needs hiding.", "Photograph taken by Keller in Lisbon.",
+    ])
+    let locked = Fixture.pdf("redact-locked.pdf", pages: 2, password: "secret"), broken = Fixture.text("redact-not.pdf", "hello"), owned = limited("redact-limited.pdf")
+    let long = Fixture.pdf("redact-long.pdf", pages: 30)
+    let dozen = (1...12).map { number in Fixture.pdf("redact-crowd-\(number).pdf", pages: 1 + number % 3) { page in "Sheet \(number) for Keller \(page + 1)" } }
+    // A page whose drawing instructions spell the name out in a part the page never draws.
+    let buried = bound([
+        Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+        Data("<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 612 792] >>".utf8),
+        Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>".utf8),
+        Data("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /Spare 8 0 R >> >> >>".utf8),
+        Data("<< /Length 46 >>\nstream\nBT /F1 30 Tf 100 700 Td (Keller was here) Tj ET\nendstream".utf8),
+        Data("<< /Length 41 >>\nstream\nBT /F1 30 Tf 100 700 Td (Plain page) Tj ET\nendstream".utf8),
+        Data("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length 47 >>\nstream\nBT /F1 30 Tf 10 10 Td (Keller kept aside) Tj ET\nendstream".utf8),
+    ], as: "redact-buried.pdf")
+    // A copy of the typed PDF whose last lines say its table of parts is where it is not.
+    var damaged = (try? Data(contentsOf: typed)) ?? Data()
+    if let word = damaged.range(of: Data("startxref\n".utf8), options: .backwards) { damaged.replaceSubrange(word.upperBound..<damaged.count, with: Data("7\n%%EOF\n".utf8)) }
+    let torn = Fixture.folder.appendingPathComponent("redact-torn.pdf")
+    try? damaged.write(to: torn)
+    let kept = Kept([secret, newer, typed, locked, broken, owned, long, buried, torn] + dozen)
+
+    check(tool.options.map(\.key) == ["words", "emails", "phones", "case"] && tool.options.first?.hint == "Pages with something removed become pictures." && tool.info.summary.count <= 60 && tool.verb == "Redact" && tool.doing == "Redacting" && tool.accepts == [.pdf] && !tool.together && tool.lanes == 4, "Redact PDF asks for words, email addresses, phone numbers and whether capitals matter, and says in one line that redacted pages become pictures")
+    let gone = ["Keller", "Maria", "555-0132", "maria@example"]
+    let was = traces(of: gone, in: secret)
+    check(words(secret) == ["Invoice for Maria Keller\nCall Maria Keller on +1 (415) 555-0132 or write to maria@example.com today\nTotal due 1,250.00 by Friday", "Nothing private here", "Keller signed here", "Closing remarks only"] && was.contains("Keller in the file") && was.contains("Keller in part 9 unpacked") && ties(secret).contains("Maria Keller") && title(secret) == "Report for Maria Keller", "(the hand-written PDF names her on its first and third pages, in the file's own bytes, in a squeezed stream, and in a note, a form field, the outline and the title)")
+
+    let all = ["words": "Maria Keller, Keller", "emails": "yes", "phones": "yes"]
+    let started = Date()
+    let made = go(tool, [secret], all).first, file = made?.file, document = file.flatMap { PDFDocument(url: $0) }
+    print("     \(made?.note ?? "") in \(String(format: "%.2f", Date().timeIntervalSince(started))) seconds; \(Bytes.text(secret.bytes)) became \(Bytes.text(file?.bytes ?? 0))")
+    check(made?.failed == false && made?.note == "5 places covered on 2 pages, 7 hidden details cleared" && file?.lastPathComponent == "redact.pdf", "Redact PDF says how many places it covered on how many pages, and what else it cleared: \(made?.note ?? "")")
+    let read = (document?.string ?? "").lowercased()
+    check(document?.pageCount == 4 && !read.isEmpty && !["keller", "maria", "555", "0132", "example.com", "@"].contains { read.contains($0) }, "none of it can be read in the new PDF: \(words(file).map { $0.replacingOccurrences(of: "\n", with: " / ") })")
+    let left = traces(of: gone + ["Old draft", "dc:title", "mailto"], in: file)
+    check(left.isEmpty && traces(of: ["Old draft", "dc:title", "mailto"], in: secret).count == 3, "nor found anywhere in the file's bytes, nor in any stream of it once unpacked \(left)")
+
+    // Notes, form fields, links, the outline and the details.
+    let attributes = document?.documentAttributes ?? [:]
+    check(ties(file) == #"["p1 link to page 3", "p1 link to https://dotkit.test/", "p1 field city=Lisbon", "p2 Text A plain note"] ["████ account>1", "Summary>3"] Report for ████"#, "the note, the form field and the link that held it are gone, the rest stay, and it is struck from the outline and the title: \(ties(file))")
+    check(attributes[PDFDocumentAttribute.authorAttribute] as? String == "████" && attributes[PDFDocumentAttribute.subjectAttribute] as? String == "Quarterly figures" && attributes[PDFDocumentAttribute.creationDateAttribute] != nil, "and from the author, while the subject and the date are as they were")
+
+    // The boxes, and what is left of the pages they are on.
+    let named = spots(of: ["Maria Keller", "+1 (415) 555-0132", "maria@example.com"], in: secret, page: 0), third = spots(of: ["Keller"], in: secret, page: 2)
+    let dark = named.map { blackness(file, page: 1, $0) } + third.map { blackness(file, page: 3, $0, crop: CGRect(x: 100, y: 0, width: 400, height: 600)) }
+    let before = named.map { blackness(secret, page: 1, $0) }
+    print("     where the words stood: \(spelled(named + third)); black there before \(before.map { Int($0 * 100) })%, after \(dark.map { Int($0 * 100) })%")
+    check(named.count == 4 && third.count == 1 && dark.allSatisfy { $0 == 1 } && before.allSatisfy { $0 > 0.02 && $0 < 0.6 }, "a black box stands exactly where each word stood, on the plain page and on the cropped one")
+    let stays = spots(of: ["Invoice for", "Total due 1,250.00 by Friday", "today"], in: secret, page: 0)
+    check(stays.count == 3 && stays.allSatisfy { blackness(file, page: 1, $0) < 0.6 } && (shown(file, page: 1)?.distance(to: shown(secret, page: 1)) ?? 255) < 6, "and the rest of the page looks as it did")
+    check(words(file).first == "Invoice for █\nCall █ on █ or write to █ today\nTotal due 1,250.00 by Friday" && words(file)[2] == "█ signed here", "the other words on those pages still read as words, in order, with a block where something was taken out: \(words(file).first?.replacingOccurrences(of: "\n", with: " / ") ?? "")")
+    let page = document?.page(at: 0)
+    let picked = [CGPoint(x: 115, y: 628), CGPoint(x: 240, y: 628), CGPoint(x: 120, y: 712), CGPoint(x: 500, y: 655)].map { page?.selectionForWord(at: $0)?.string ?? "" }
+    check(picked == ["Total", "Friday", "Invoice", "today"] && document?.findString("Total due", withOptions: []).count == 1, "and lie where they are seen: picked by their place, \(picked)")
+    let pictures = inside(file)
+    check(pictures.map { "\($0.width)x\($0.height) \($0.packing)" } == ["1700x2200 FlateDecode", "1111x1667 FlateDecode"], "the two pages are pictures now, 200 dots to the inch, kept dot for dot: \(pictures.map { "\($0.width)x\($0.height) \($0.packing)" })")
+
+    // The pages with nothing to hide.
+    check(untouched(file, secret, page: 1) && untouched(file, secret, page: 3) && !untouched(file, secret, page: 0) && !untouched(file, secret, page: 2), "the pages with nothing to hide are in the new file byte for byte: the same entry and the same drawing instructions")
+    check([2, 4].allSatisfy { (shown(file, page: $0)?.distance(to: shown(secret, page: $0)) ?? 255) == 0 } && words(file)[1] == "Nothing private here" && words(file)[3] == "Closing remarks only", "and look and read exactly as they did")
+    check(turns(file) == [0, 90, 0, 0] && pageSizes(file) == pageSizes(secret) && crops(file) == crops(secret), "every page keeps its size, its turn and its crop")
+
+    // Each option by itself.
+    let mail = go(tool, [secret], ["emails": "yes"]).first, phone = go(tool, [secret], ["phones": "yes"]).first
+    check(mail?.note == "1 place covered on 1 page, 1 hidden detail cleared" && words(mail?.file).first?.contains("Call Maria Keller on +1 (415) 555-0132 or write to █ today") == true && traces(of: ["maria@example"], in: mail?.file).isEmpty, "\"Every email address\" alone takes the address, and the link that wrote to it: \(mail?.note ?? "")")
+    check(phone?.note == "1 place covered on 1 page" && words(phone?.file).first?.contains("Call Maria Keller on █ or write to maria@example.com today") == true && traces(of: ["555-0132"], in: phone?.file).isEmpty && untouched(phone?.file, secret, page: 2), "\"Every phone number\" alone takes the number, and leaves the third page alone: \(phone?.note ?? "")")
+    let small = go(tool, [secret], ["words": "maria keller", "case": "yes"]).first, capital = go(tool, [secret], ["words": "Maria Keller", "case": "yes"]).first
+    check(small?.note == "Nothing found" && small?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: secret)) && capital?.note.hasPrefix("2 places covered on 1 page") == true, "with \"Match capitals\" on, \"maria keller\" finds nothing and the PDF goes through as it is; \"Maria Keller\" is found")
+    let lines = go(tool, [secret], ["words": "Maria Keller\nKeller", "emails": "yes", "phones": "yes"]).first
+    check(lines?.note == made?.note, "words on lines of their own do as words between commas do")
+    let part = go(tool, [secret], ["words": "voice"]).first
+    check(part?.note == "1 place covered on 1 page" && words(part?.file).first?.hasPrefix("In █ for Maria Keller") == true, "part of a word can go, and what is left of it still reads: \(words(part?.file).first?.prefix(19) ?? "")")
+    let detail = go(tool, [secret], ["words": "quarterly"]).first, cleared = detail?.file.flatMap { PDFDocument(url: $0) }?.documentAttributes?[PDFDocumentAttribute.subjectAttribute] as? String
+    check(detail?.note == "Nothing on the pages, 1 hidden detail cleared" && cleared == "████ figures" && (0..<4).allSatisfy { untouched(detail?.file, secret, page: $0) }, "a word that is only in the PDF's details is struck from them, and every page stays byte for byte: \(detail?.note ?? "")")
+
+    // PDFs of other makes.
+    let apps = go(tool, [typed], all).first, appWords = words(apps?.file)
+    print("     a typed PDF with a photograph: \(apps?.note ?? ""); \(Bytes.text(typed.bytes)) became \(Bytes.text(apps?.file?.bytes ?? 0)); pictures \(inside(apps?.file).map { "\($0.width)x\($0.height) \($0.packing)" })")
+    let appRead = appWords.joined(separator: " ").lowercased()
+    check(apps?.note == "4 places covered on 2 pages" && !["keller", "maria", "555", "example"].contains { appRead.contains($0) } && appWords.first?.contains("reviewed by Dr. Li Wei before it went out. Questions go to") == true && appWords.last == "Photograph taken by █ in Lisbon.", "in a PDF as an app makes one, a name broken over two lines goes too, and the words round it stay: \(appWords.first?.replacingOccurrences(of: "\n", with: " / ") ?? "")")
+    check(untouched(apps?.file, typed, page: 1) && inside(apps?.file).map(\.packing).sorted() == ["DCTDecode", "FlateDecode"], "its middle page is untouched, the page of writing is kept dot for dot and the page with a photograph as a JPEG")
+    // (Its second page is turned so that its writing runs up the page, and each word then reads as a line of its own.)
+    let packed = go(tool, [newer], ["words": "second"]).first
+    check(packed?.note == "1 place covered on 1 page" && words(packed?.file) == ["Modern first page", "Modern\n█\npage"] && traces(of: ["second"], in: packed?.file).isEmpty && traces(of: ["second"], in: newer) == ["second in part 7 unpacked"] && untouched(packed?.file, newer, page: 0) && turns(packed?.file) == [0, 270], "a PDF of the newer kind, packed and squeezed, loses the word from its squeezed stream, and keeps its turned page turned")
+    let mended = quietly { go(tool, [torn], all).first }
+    check((try? PDFParts(damaged)) == nil && mended?.note == "4 places covered on 2 pages" && !words(mended?.file).joined().lowercased().contains("keller") && words(mended?.file).count == 3, "a PDF whose table of parts is wrong is written again by macOS first, and then loses the words all the same")
+
+    // What cannot be done is said, and nothing is left behind.
+    let none = watched(tool, [secret], [:]), blank = watched(tool, [secret], ["words": " , ,"])
+    check(none.made?.first?.failed == true && none.made?.first?.note == "Type the words to remove, or switch on email addresses or phone numbers." && blank.made?.first?.note == none.made?.first?.note && listing(none.folder).isEmpty, "with nothing to remove it says so: \(none.made?.first?.note ?? "")")
+    let absent = go(tool, [secret], ["words": "Zanzibar"]).first
+    check(absent?.failed == false && absent?.note == "Nothing found" && absent?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: secret)), "a PDF in which nothing is found goes through as it is, noted \"Nothing found\"")
+    let aside = watched(tool, [buried], ["words": "Keller"])
+    check(aside.made?.first?.failed == true && aside.made?.first?.note == "redact-buried.pdf still holds “keller” somewhere it cannot be taken out of, so no copy was made." && listing(aside.folder).isEmpty, "a word spelled out where no page shows it cannot be covered, so no copy is made: \(aside.made?.first?.note ?? "")")
+    let mixed = go(tool, [locked, broken, owned, typed], all)
+    check(mixed.count == 4 && mixed[0].note == "redact-locked.pdf needs a password. Unlock it first." && mixed[1].failed && mixed[1].note.contains("is not a PDF") && mixed[2].failed && mixed[2].note == "redact-limited.pdf is protected by its owner, so nothing can be taken out of it." && !mixed[3].failed, "a locked PDF, one protected by its owner and a file that is no PDF fail by themselves and the rest carry on: \(mixed.count > 2 ? mixed[2].note : "")")
+    let halted = watched(tool, [long], ["words": "Page"], stopAfter: 4)
+    check(halted.error is Stopped && listing(halted.folder).isEmpty, "stopped part way, it leaves nothing behind")
+    check(crowd(tool, dozen, ["words": "Keller"]), "a dozen PDFs redacted at once each come out as they do alone")
+    check(kept.same, "Redact PDF leaves the originals alone")
 }

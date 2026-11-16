@@ -7,6 +7,7 @@ enum ScreensShelf {
             id: "color-picker", name: "Colour Picker", summary: "Pick any colour on screen and copy it as code.",
             group: .images, symbol: "eyedropper", words: ["color", "hex", "rgb", "hsl", "eyedropper", "sample"]
         )),
+        ScreenTool(info: ToolInfo(id: "redact-image", name: "Redact Image", summary: "Hide parts of a picture for good.", group: .images, symbol: "square.dashed.inset.filled", words: ["censor", "blur", "pixelate", "black out", "hide", "privacy", "screenshot", "text", "faces", "sensitive", "cover"])),
         ScreenTool(info: ToolInfo(
             id: "organise-pages", name: "Organise Pages", summary: "Move, turn and take out the pages of a PDF.",
             group: .pdf, symbol: "square.grid.3x3.fill", words: ["reorder", "rearrange", "delete", "remove", "organize", "sort", "pages"]

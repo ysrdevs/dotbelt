@@ -12,6 +12,7 @@ enum ImagesShelf {
         RemoveBackground(),
         RotateImages(),
         WatermarkImages(),
+        BeautifyScreenshot(),
         BlurFaces(),
         RemoveMetadata(),
         MakeIcons(),

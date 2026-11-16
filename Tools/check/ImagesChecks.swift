@@ -33,6 +33,8 @@ func checkImages() {
     checkWatermark()
     checkBlurFaces()
     checkMakeIcons()
+    checkBeautifyScreenshot()
+    checkRedaction()
 }
 
 private func checkConvert() {
@@ -1501,4 +1503,359 @@ private func person(_ emoji: String, side: Int) -> CGImage {
         context.textPosition = CGPoint(x: (CGFloat(side) - ink.width) / 2 - ink.minX, y: (CGFloat(side) - ink.height) / 2 - ink.minY)
         CTLineDraw(line, context)
     }
+}
+
+// MARK: Beautify Screenshot, and hiding parts of a picture
+
+/// A made-up screenshot, with where each piece of writing in it stands, in pixels from the top left.
+private struct Mock {
+    let url: URL
+    let image: CGImage
+    let placed: [(text: String, box: CGRect)]
+
+    func box(_ text: String) -> CGRect { placed.first { $0.text == text }?.box ?? .zero }
+}
+
+/// The people in the made-up screenshot. None of them exists.
+private let customers: [(name: String, mail: String, phone: String, owes: String)] = [
+    ("Maria Keller", "maria.keller@example.com", "+1 (415) 555-0132", "$1,250.00"),
+    ("Li Wei", "li.wei@example.com", "+44 20 7946 0958", "$980.50"),
+    ("Anders Holm", "anders@holm.example", "+45 32 55 01 47", "$2,310.75"),
+    ("Priya Raman", "priya.raman@example.org", "+91 80 5550 0199", "$415.00"),
+    ("Tomas Novak", "t.novak@example.net", "+420 555 010 222", "$3,092.20"),
+    ("Aiko Tanaka", "aiko@tanaka.example", "+81 3 5550 0164", "$760.40"),
+    ("Samuel Okoro", "sam.okoro@example.com", "+234 555 0171", "$1,845.90"),
+]
+
+/// A made-up screenshot of an app's window, 960 by 640 points: a title bar with its three lights, a
+/// sidebar, and a list of customers with their names, addresses, phone numbers and what they owe.
+/// `scale` is how many pixels it has to a point (2 for a Retina screen), which the file says in its
+/// dots per inch. `tint` is the colour of what is picked in it. `shadow` makes it as macOS saves a
+/// window: on see-through edges, with rounded corners and a shadow of its own.
+private func mock(_ name: String, scale: Int = 2, tint: [CGFloat] = [0.16, 0.45, 0.95], kind: UTType = .png, shadow: Bool = false) -> Mock {
+    let wide: CGFloat = 960, tall: CGFloat = 640, edge: CGFloat = shadow ? 56 : 0
+    let width = Int(wide + edge * 2) * scale, height = Int(tall + edge * 2) * scale
+    let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: colours,
+        bitmapInfo: (shadow ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
+    )!
+    context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+    context.translateBy(x: edge, y: edge)
+    var placed: [(text: String, box: CGRect)] = []
+    // Everything below is laid out from the top left, as a window is.
+    func box(_ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x, y: tall - top - h, width: w, height: h) }
+    func paint(_ grey: CGFloat, _ area: CGRect, round: CGFloat = 0, colour: [CGFloat]? = nil, alpha: CGFloat = 1) {
+        context.setFillColor(colour.map { CGColor(srgbRed: $0[0], green: $0[1], blue: $0[2], alpha: alpha) } ?? CGColor(srgbRed: grey, green: grey, blue: grey + (grey < 1 ? 0.01 : 0), alpha: alpha))
+        context.addPath(CGPath(roundedRect: area, cornerWidth: round, cornerHeight: round, transform: nil))
+        context.fillPath()
+    }
+    @discardableResult func write(_ words: String, _ x: CGFloat, _ top: CGFloat, size: CGFloat = 13, weight: NSFont.Weight = .regular, grey: CGFloat = 0.12, colour: NSColor? = nil, note: Bool = false) -> CGFloat {
+        let text = NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: colour ?? NSColor(srgbRed: grey, green: grey, blue: grey + 0.02, alpha: 1)])
+        let line = CTLineCreateWithAttributedString(text), length = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        context.textPosition = CGPoint(x: x, y: tall - top - size)
+        CTLineDraw(line, context)
+        if note {
+            let s = CGFloat(scale)
+            placed.append((words, CGRect(x: (x + edge) * s, y: (top + edge - size * 0.1) * s, width: length * s, height: size * 1.35 * s)))
+        }
+        return length
+    }
+    let window = CGRect(x: 0, y: 0, width: wide, height: tall)
+    if shadow {
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -14), blur: 34, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45))
+        paint(1, window, round: 11)
+        context.restoreGState()
+        context.addPath(CGPath(roundedRect: window, cornerWidth: 11, cornerHeight: 11, transform: nil))
+        context.clip()
+    }
+    paint(1, window)
+    // The sidebar, with its lights at the top.
+    paint(0.945, box(0, 0, 210, tall))
+    paint(0.86, box(210, 0, 1, tall))
+    for (index, light) in [[1, 0.37, 0.34], [1, 0.74, 0.18], [0.16, 0.78, 0.25]].enumerated() {
+        context.setFillColor(CGColor(srgbRed: light[0], green: light[1], blue: light[2], alpha: 1))
+        context.fillEllipse(in: box(20 + CGFloat(index) * 20, 20, 12, 12))
+    }
+    write("WORKSPACE", 22, 62, size: 10.5, weight: .semibold, grey: 0.55)
+    for (index, row) in ["Overview", "Customers", "Invoices", "Payments", "Reports"].enumerated() {
+        let top = 84 + CGFloat(index) * 32
+        if index == 1 { paint(0, box(10, top - 5, 190, 28), round: 7, colour: tint) }
+        paint(0, box(22, top + 1, 15, 15), round: 4, colour: index == 1 ? [1, 1, 1] : tint, alpha: index == 1 ? 0.95 : 0.75)
+        write(row, 47, top, weight: index == 1 ? .semibold : .regular, colour: index == 1 ? .white : nil)
+    }
+    write("TEAMS", 22, 264, size: 10.5, weight: .semibold, grey: 0.55)
+    for (index, row) in ["Northern region", "Southern region", "Partners"].enumerated() {
+        paint(0.78, box(24, 288 + CGFloat(index) * 30 + 3, 11, 11), round: 5.5)
+        write(row, 47, 286 + CGFloat(index) * 30, grey: 0.25)
+    }
+    // The bar across the top of the list.
+    paint(0.975, box(211, 0, wide - 211, 52))
+    paint(0.87, box(211, 52, wide - 211, 1))
+    write("Customers", 232, 16, size: 15, weight: .semibold)
+    paint(0.93, box(wide - 250, 13, 160, 26), round: 7)
+    write("Search", wide - 238, 18, size: 12.5, grey: 0.6)
+    paint(0, box(wide - 78, 13, 60, 26), round: 7, colour: tint)
+    write("New", wide - 62, 18, size: 12.5, weight: .semibold, colour: .white)
+    // The list.
+    write("7 customers  ·  $10,654.75 outstanding", 232, 72, size: 12.5, grey: 0.5)
+    for (words, x) in [("NAME", 232), ("EMAIL", 400), ("PHONE", 612), ("BALANCE", 790)] as [(String, CGFloat)] {
+        write(words, x, 108, size: 10.5, weight: .semibold, grey: 0.55)
+    }
+    paint(0.9, box(232, 128, wide - 232 - 22, 1))
+    for (index, person) in customers.enumerated() {
+        let top = 140 + CGFloat(index) * 44
+        if index % 2 == 1 { paint(0.972, box(222, top - 6, wide - 222 - 12, 44), round: 8) }
+        paint(0, box(232, top + 3, 26, 26), round: 13, colour: tint, alpha: 0.16 + 0.07 * CGFloat(index % 3))
+        write(String(person.name.prefix(1)), 240, top + 9, size: 12, weight: .bold, colour: NSColor(srgbRed: tint[0] * 0.8, green: tint[1] * 0.8, blue: tint[2] * 0.8, alpha: 1))
+        write(person.name, 268, top + 8, weight: .medium, note: true)
+        write(person.mail, 400, top + 8, grey: 0.3, note: true)
+        write(person.phone, 612, top + 8, grey: 0.3, note: true)
+        let owed = write(person.owes, 790, top + 8, weight: .medium, note: true)
+        if index == 2 || index == 4 {
+            paint(0, box(800 + owed, top + 8, 44, 18), round: 9, colour: [0.95, 0.35, 0.3], alpha: 0.15)
+            write("Late", 809 + owed, top + 10.5, size: 10.5, weight: .semibold, colour: NSColor(srgbRed: 0.8, green: 0.2, blue: 0.18, alpha: 1))
+        }
+    }
+    // What came in each month, as a row of bars along the bottom.
+    write("Received this year", 232, 468, size: 12.5, weight: .semibold)
+    for (index, month) in [0.35, 0.5, 0.42, 0.66, 0.58, 0.8, 0.72, 0.9, 0.62, 0.78, 0.95, 0.7].enumerated() {
+        let high = 112 * CGFloat(month)
+        paint(0, box(232 + CGFloat(index) * 58, 612 - high, 40, high), round: 5, colour: tint, alpha: index == 10 ? 1 : 0.32)
+    }
+    let image = context.makeImage()!
+    return Mock(url: saved(image, name, kind: kind, [kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale]), image: image, placed: placed)
+}
+
+/// How many dots to the inch a picture file says it has, or 0 when it does not say.
+private func dots(_ url: URL) -> Int {
+    Int(((details(url)[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 0).rounded())
+}
+
+private func checkBeautifyScreenshot() {
+    section("Beautify Screenshot")
+    let tool = BeautifyScreenshot()
+    let shot = mock("beautify.png"), plain = mock("beautify-plain.png", scale: 1), red = mock("beautify-red.png", scale: 1, tint: [0.9, 0.2, 0.25])
+    let framed = mock("beautify-window.png", shadow: true), photo = mock("beautify-photo.jpg", scale: 1, kind: .jpeg)
+    let grey = shade("beautify-grey.png", 1), rich = deep("beautify-deep.png")
+    let before = try? Data(contentsOf: shot.url)
+    guard let was = Pixels(shot.url) else { check(false, "the made-up screenshot can be read"); return }
+    let width = 1920, height = 1280
+    check(was.width == width && was.height == height && dots(shot.url) == 144 && dots(plain.url) == 72 && Pixels(plain.url)?.width == 960, "(the made-up screenshot is 1920 by 1280 at 144 dots per inch, as a Retina screen saves one, and 960 by 640 at 72)")
+
+    let names = BeautifyScreenshot.backgrounds
+    check(tool.options.map(\.key) == ["background", "room", "corners", "shape"] && names.map(\.key) == ["dusk", "ocean", "sunset", "meadow", "dark", "light", "match"] && names.filter { $0.colours.count == 2 && $0.colours[0] != $0.colours[1] }.count == 4, "Beautify Screenshot offers a background (four blends of two colours, plain dark, plain light, and one from the picture), room, corners and a shape")
+    check(tool.info.summary.count <= 60 && tool.verb == "Beautify" && tool.doing == "Beautifying" && tool.accepts == [.image] && !tool.together && tool.lanes == 6, "it has a short summary and its own words, and works on six pictures at a time")
+
+    /// The new picture, and whether every pixel of the screenshot is in it unchanged, the corners
+    /// (a square `corner` pixels on a side at each) aside.
+    func made(_ changes: [String: String], of source: Mock = shot) -> (file: URL, now: Pixels, note: String)? {
+        guard let output = run(tool, [source.url], changes).first, let file = output.file, let now = Pixels(file) else { return nil }
+        return (file, now, output.note)
+    }
+    func intact(_ now: Pixels, _ old: Pixels, corner: Int) -> Int {
+        let x0 = (now.width - old.width) / 2, y0 = (now.height - old.height) / 2
+        guard x0 >= 0, y0 >= 0 else { return -1 }
+        var wrong = 0
+        for y in 0..<old.height {
+            for x in 0..<old.width where !((x < corner || x >= old.width - corner) && (y < corner || y >= old.height - corner)) {
+                let here = (y * old.width + x) * 4, there = ((y + y0) * now.width + x + x0) * 4
+                if old.bytes[here] != now.bytes[there] || old.bytes[here + 1] != now.bytes[there + 1] || old.bytes[here + 2] != now.bytes[there + 2] { wrong += 1 }
+            }
+        }
+        return wrong
+    }
+    // Nine parts in a hundred of the side of a square as large as the screenshot.
+    let pad = Int((0.09 * (Double(width) * Double(height)).squareRoot()).rounded()), small = Int((0.09 * (960.0 * 640.0).squareRoot()).rounded())
+
+    guard let usual = made([:]) else { check(false, "Beautify Screenshot makes a picture"); return }
+    print("     \(width) × \(height) with \(pad) pixels of room became \(usual.note), \(Bytes.text(shot.url.bytes)) became \(Bytes.text(usual.file.bytes))")
+    check(usual.now.width == width + 2 * pad && usual.now.height == height + 2 * pad && usual.note == "\(width + 2 * pad) × \(height + 2 * pad)" && usual.file.lastPathComponent == "beautify.png" && kind(usual.file) == .png, "it saves a PNG with the same room on every side: \(usual.note)")
+    check(dots(usual.file) == 144 && made([:], of: plain).map { dots($0.file) == 72 && $0.now.width == 960 + 2 * small } == true, "a Retina screenshot stays Retina: 144 dots per inch in, 144 out, and 72 stays 72")
+    check(intact(usual.now, was, corner: 24) == 0, "the screenshot's own pixels are in it one for one, unchanged, all but its very corners")
+    check(usual.now[2, 2].prefix(3).elementsEqual([0x8E, 0x9B, 0xF5]) { abs($0 - $1) <= 3 } && usual.now[usual.now.width - 3, usual.now.height - 3].prefix(3).elementsEqual([0xD9, 0x8B, 0xC4]) { abs($0 - $1) <= 3 }, "the background runs from one colour at the top left to another at the bottom right: \(usual.now[2, 2].prefix(3)) to \(usual.now[usual.now.width - 3, usual.now.height - 3].prefix(3))")
+
+    // Corners: see-through to the background, and as round as asked.
+    if let dark = made(["background": "dark"]), let square = made(["background": "dark", "corners": "0"]), let round = made(["background": "dark", "corners": "40"]) {
+        let x0 = pad, y0 = pad
+        let far = [(x0, y0), (x0 + width - 1, y0), (x0, y0 + height - 1), (x0 + width - 1, y0 + height - 1)]
+        check(far.allSatisfy { dark.now[$0.0, $0.1].prefix(3).allSatisfy { $0 < 45 } } && was[0, 0][0] > 200 && square.now[x0, y0] == was[0, 0] && intact(square.now, was, corner: 0) == 0, "at each corner of the screenshot the background shows through; with corners at 0 the screenshot is there to its last pixel")
+        // 12 points is 24 pixels here and 40 points is 80: a pixel 20 in from the corner both ways is inside the one curve and outside the other.
+        check(dark.now[x0 + 20, y0 + 20] == was[20, 20] && round.now[x0 + 20, y0 + 20].prefix(3).allSatisfy { $0 < 45 } && round.now[x0 + 60, y0 + 60] == was[60, 60] && intact(round.now, was, corner: 80) == 0, "Corners is in points: 40 of them round a Retina screenshot's corners by 80 pixels")
+        let single = made(["background": "dark", "corners": "40"], of: plain)
+        check(single.map { $0.now[small + 10, small + 10].prefix(3).allSatisfy { $0 < 45 } && $0.now[small + 30, small + 30][0] > 200 } == true, "and one at 72 dots per inch by 40")
+    } else {
+        check(false, "Beautify Screenshot rounds corners")
+    }
+
+    // The shadow, seen on a plain light background.
+    if let light = made(["background": "light"]) {
+        let paper = [0xF1, 0xF2, 0xF5], middle = light.now.width / 2
+        func darker(_ x: Int, _ y: Int) -> Int { paper[1] - light.now[x, y][1] }
+        let below = darker(middle, pad + height + 6), above = darker(middle, pad - 7), beside = darker(pad - 7, light.now.height / 2)
+        print("     on light paper the shadow darkens it by \(below) of 255 just below, \(above) just above and \(beside) beside; \(darker(3, 3)) at the picture's corner and \(darker(middle, light.now.height - 2)) at its bottom edge")
+        check(below >= 25 && above >= 3 && below > above * 2 && beside > above && darker(3, 3) <= 1 && darker(middle, light.now.height - 2) <= 6, "a soft shadow lies round the screenshot, heaviest below it, and fades out before the edge of the picture")
+        check(light.now[2, 2].prefix(3).elementsEqual(paper) && intact(light.now, was, corner: 24) == 0, "and the plain backgrounds are one colour")
+    } else {
+        check(false, "Beautify Screenshot draws a shadow")
+    }
+
+    // Room and shape.
+    let rooms = ["2", "9", "30"].compactMap { made(["room": $0])?.now }.map { ($0.width - width) / 2 }
+    check(rooms == [2, 9, 30].map { Int((Double($0) / 100 * (Double(width) * Double(height)).squareRoot()).rounded()) }, "Room sets how much background shows: \(rooms) pixels a side at 2, 9 and 30")
+    var shapes: [String] = []
+    for (shape, across, down) in [("16:9", 16, 9), ("square", 1, 1), ("4:3", 4, 3)] {
+        guard let cut = made(["shape": shape]) else { shapes.append("none"); continue }
+        let exact = cut.now.width * down == cut.now.height * across, holds = cut.now.width >= width + 2 * pad && cut.now.height >= height + 2 * pad
+        let snug = cut.now.width - (width + 2 * pad) < across || cut.now.height - (height + 2 * pad) < down
+        shapes.append("\(cut.now.width)x\(cut.now.height)" + (exact && holds && snug && intact(cut.now, was, corner: 24) == 0 ? "" : " wrong"))
+    }
+    check(shapes.allSatisfy { !$0.hasSuffix("wrong") && $0 != "none" }, "16:9, Square and 4:3 make the whole picture exactly that shape, no larger than it must be, with the screenshot in the middle: \(shapes)")
+
+    // The backgrounds.
+    var seen: [String] = []
+    for background in names where background.colours.count == 2 {
+        guard let now = made(["background": background.key, "room": "5"], of: plain)?.now else { continue }
+        let first = now[1, 1].prefix(3), last = now[now.width - 2, now.height - 2].prefix(3)
+        func near(_ colour: ArraySlice<Int>, _ hex: UInt32) -> Bool { colour.elementsEqual([Int(hex >> 16) & 0xFF, Int(hex >> 8) & 0xFF, Int(hex) & 0xFF]) { abs($0 - $1) <= 4 } }
+        if near(first, background.colours[0]), near(last, background.colours[1]) { seen.append(background.key) }
+    }
+    check(seen == ["dusk", "ocean", "sunset", "meadow", "dark", "light"], "each named background has its own colours: \(seen)")
+    let blue = BeautifyScreenshot.tones(of: plain.image), warm = BeautifyScreenshot.tones(of: red.image), none = (try? Picture.load(grey)).map { BeautifyScreenshot.tones(of: $0) } ?? []
+    func parts(_ hex: UInt32) -> [Int] { [Int(hex >> 16) & 0xFF, Int(hex >> 8) & 0xFF, Int(hex) & 0xFF] }
+    print("     colours taken from a screenshot with blue in it: \(blue.map { String(format: "#%06X", $0) }), with red: \(warm.map { String(format: "#%06X", $0) }), with none: \(none.map { String(format: "#%06X", $0) })")
+    check(blue.count == 2 && parts(blue[0])[2] > parts(blue[0])[0] + 40 && warm.count == 2 && parts(warm[0])[0] > parts(warm[0])[2] + 40 && none == [0x9BB0C9, 0x66789A], "\"From the picture\" takes blues from a screenshot with blue in it, reds from one with red, and a quiet blue-grey from one with no colour")
+    let matched = made(["background": "match"], of: red)?.now
+    check(matched.map { $0[1, 1].prefix(3).elementsEqual(parts(warm[0])) { abs($0 - $1) <= 4 } && $0[$0.width - 2, $0.height - 2].prefix(3).elementsEqual(parts(warm[1])) { abs($0 - $1) <= 4 } } == true, "and those are the colours the background is drawn in")
+
+    // A window saved with see-through edges and a shadow of its own.
+    if let own = made(["background": "dark"], of: framed), let whole = Pixels(framed.url) {
+        let edge = 112, x0 = (own.now.width - width) / 2, y0 = (own.now.height - height) / 2
+        var wrong = 0
+        for (x, y) in [(40, 40), (width / 2, 3), (3, height / 2), (width - 4, height - 60), (width / 2, height - 3), (700, 500), (1500, 900)] where own.now[x0 + x, y0 + y] != whole[edge + x, edge + y] { wrong += 1 }
+        check(whole.width == width + 2 * edge && whole[5, 5][3] == 0 && whole[edge + 300, edge + height + 20][3] > 20 && own.now.width == width + 2 * pad && own.now.height == height + 2 * pad && wrong == 0, "a window saved with see-through edges and its own shadow is taken down to the window first: \(whole.width) × \(whole.height) became \(own.note), the same as without them")
+        check(own.now[x0, y0].prefix(3).allSatisfy { $0 < 45 } && own.now[x0 + 2, y0 + 2].prefix(3).allSatisfy { $0 < 45 }, "and none of its old shadow is left in its corners")
+    } else {
+        check(false, "Beautify Screenshot takes a window with see-through edges")
+    }
+
+    // Other kinds of picture.
+    let fromPhoto = made([:], of: photo)
+    check(fromPhoto.map { $0.file.lastPathComponent == "beautify-photo.png" && kind($0.file) == .png && $0.now.width == 960 + 2 * small } == true, "a JPEG comes out as a PNG too")
+    let wide = run(tool, [rich]).first?.file
+    check(wide.map { details($0)[kCGImagePropertyDepth] as? Int == 16 && (details($0)[kCGImagePropertyProfileName] as? String)?.contains("P3") == true } == true, "a picture with deep, wide colour keeps it")
+    let wrong = run(tool, [Fixture.text("beautify-not.png", "hello"), plain.url])
+    check(wrong.count == 2 && wrong[0].failed && wrong[0].note == "This is not a picture that can be opened." && !wrong[1].failed, "a file that is not a picture fails by itself: \(wrong.first?.note ?? "")")
+    check(sameAtOnce(tool, several("beautify-many"), ["shape": "16:9", "background": "match"]), "a dozen pictures at once come out the same as each done alone")
+    check(before != nil && (try? Data(contentsOf: shot.url)) == before, "the original is unchanged")
+}
+
+/// A picture in hand saved as a PNG among the made-up files, and read back pixel by pixel.
+private func pixels(of image: CGImage?, as name: String) -> Pixels? {
+    guard let image else { return nil }
+    return Pixels(saved(image, name))
+}
+
+private func checkRedaction() {
+    section("Redact Image")
+    let room = scratch.appendingPathComponent("redaction-room", isDirectory: true)
+    let shot = mock("redact.png"), photo = mock("redact-photo.jpg", scale: 1, kind: .jpeg)
+    let before = try? Data(contentsOf: shot.url)
+    guard let was = Pixels(shot.url) else { check(false, "the made-up screenshot can be read"); return }
+    check(Redaction.styles.map(\.0) == ["blur", "pixels", "block"] && BlurFaces().options.first.map { option -> Bool in
+        if case .pick(let choices) = option.kind { return choices.map(\.0) == Redaction.styles.map(\.0) }
+        return false
+    } == true, "parts of a picture are hidden the three ways Blur Faces offers: blurred, in squares, or under a block")
+
+    // Finding the writing.
+    let started = Date()
+    let lines = (try? Redaction.lines(in: shot.image)) ?? []
+    print("     Vision read \(lines.count) lines of the made-up screenshot in \(String(format: "%.1f", Date().timeIntervalSince(started))) seconds, such as \(lines.prefix(40).map(\.text).filter { $0.contains("Keller") || $0.contains("7946") })")
+    func line(for text: String) -> Redaction.Line? {
+        let place = shot.box(text)
+        return lines.first { $0.box.contains(CGPoint(x: place.midX, y: place.midY)) }
+    }
+    let unread = shot.placed.filter { line(for: $0.text)?.text != $0.text }.map(\.text)
+    let loose = shot.placed.filter { place in line(for: place.text).map { $0.box.minX <= place.box.minX + 2 && $0.box.maxX >= place.box.maxX - 2 && $0.box.height < place.box.height * 2 } != true }.map(\.text)
+    check(shot.placed.count == 28 && unread.count <= 1, "\"Find text\" reads every name, address, phone number and amount in it as a line of its own \(unread)")
+    check(loose.isEmpty && lines.allSatisfy { $0.box.minX >= 0 && $0.box.maxX <= 1920 && $0.box.minY >= 0 && $0.box.maxY <= 1280 && $0.box == $0.box.integral }, "and puts a box round each that takes in the whole line and no more than the line, in whole pixels \(loose)")
+
+    // Hiding: the names and the phone numbers, each in its box.
+    let secrets = customers.flatMap { [$0.name, $0.phone] }, open = customers.flatMap { [$0.mail, $0.owes] }
+    let boxes = secrets.compactMap { line(for: $0)?.box }
+    func inside(_ x: Int, _ y: Int) -> Bool { boxes.contains { $0.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) } }
+    var read: [String: [String]] = [:]
+    for (style, name) in Redaction.styles {
+        guard boxes.count == 14, let made = try? Redaction.hidden(boxes, in: shot.image, style: style, workroom: room), let now = pixels(of: made, as: "redact-\(style).png") else {
+            check(false, "a part of a picture can be hidden with \(name)"); continue
+        }
+        let outside = change(from: was, to: now) { x, y in !inside(x, y) }.count
+        let changed = boxes.map { box in change(from: was, to: now, over: 30) { x, y in box.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) }.count }
+        read[style] = ((try? Redaction.lines(in: made)) ?? []).map(\.text)
+        let stillThere = secrets.filter { secret in read[style]?.contains { $0.contains(secret) } == true }
+        print("     \(name): \(changed.reduce(0, +)) pixels changed a good deal inside the 14 boxes (the least in one box \(changed.min() ?? 0)), \(outside) outside; Vision still reads \(stillThere.count) of the 14")
+        var gone = false
+        switch style {
+        case "block": gone = boxes.allSatisfy { shades(now, $0) == 1 } && boxes.allSatisfy { now[Int($0.midX), Int($0.midY)] == [0, 0, 0, 255] && now[Int($0.minX), Int($0.minY)] == [0, 0, 0, 255] && now[Int($0.maxX) - 1, Int($0.maxY) - 1] == [0, 0, 0, 255] }
+        case "pixels":
+            // Squares: along the middle of a box the colour changes only every few pixels.
+            gone = boxes.allSatisfy { box in
+                let y = Int(box.midY), steps = (Int(box.minX) + 1..<Int(box.maxX)).filter { now[$0, y] != now[$0 - 1, y] }.count
+                return steps >= 1 && steps <= Int(box.width) / 5 + 1
+            }
+        default: gone = boxes.allSatisfy { roughness(now, $0.insetBy(dx: 2, dy: 2)) * 3 < roughness(was, $0.insetBy(dx: 2, dy: 2)) }
+        }
+        check(outside == 0, "\(name): not a pixel outside the boxes is touched")
+        check(changed.allSatisfy { $0 > 40 } && gone, "\(name): inside every box the pixels are changed, right up to its edges, and the letters are gone")
+        check(stillThere.isEmpty && open.filter { text in read[style]?.contains(text) == true }.count >= 13, "\(name): Vision can no longer read any of the hidden names and numbers, and still reads what was left alone")
+    }
+
+    // Boxes that are off the picture, or nothing at all.
+    let same = try? Redaction.hidden([], in: shot.image, style: "block", workroom: room), off = try? Redaction.hidden([CGRect(x: 2000, y: 100, width: 50, height: 50), CGRect(x: 10, y: 10, width: 0, height: 40)], in: shot.image, style: "block", workroom: room)
+    let edge = pixels(of: try? Redaction.hidden([CGRect(x: 1900, y: 1250, width: 80, height: 80), CGRect(x: -30, y: -30, width: 50.4, height: 49.6)], in: shot.image, style: "block", workroom: room), as: "redact-edge.png")
+    check(same === shot.image && off === shot.image, "with no boxes, or boxes wholly off the picture, the picture comes back as it is")
+    check(edge.map { change(from: was, to: $0).count == 20 * 30 + 21 * 20 && $0[1919, 1279] == [0, 0, 0, 255] && $0[0, 0] == [0, 0, 0, 255] && $0[20, 19] == [0, 0, 0, 255] && $0[21, 20] == was[21, 20] } == true, "a box that runs off the picture hides the part that is on it; a box is taken out to whole pixels")
+
+    // Saving a copy.
+    let copy = scratch.appendingPathComponent("out/redact-copy.png"), jpeg = scratch.appendingPathComponent("out/redact-copy.jpg"), turnedCopy = scratch.appendingPathComponent("out/redact-turned.jpg")
+    try? FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let savedPNG: ()? = try? Redaction.save(boxes, of: shot.url, to: copy, style: "block", workroom: room)
+    check(savedPNG != nil && kind(copy) == .png && dots(copy) == 144 && Pixels(copy).map { now in change(from: was, to: now) { x, y in !inside(x, y) }.count == 0 && boxes.allSatisfy { shades(now, $0) == 1 } } == true, "a saved copy of a PNG is a PNG at the same dots per inch, changed inside the boxes and nowhere else")
+    let half = boxes.map { CGRect(x: $0.minX / 2, y: $0.minY / 2, width: $0.width / 2, height: $0.height / 2).integral }
+    let savedJPEG: ()? = try? Redaction.save(half, of: photo.url, to: jpeg, style: "block", workroom: room)
+    if savedJPEG != nil, let old = Pixels(photo.url), let now = Pixels(jpeg) {
+        let far = change(from: old, to: now, over: 24) { x, y in !half.contains { $0.insetBy(dx: -16, dy: -16).contains(CGPoint(x: x, y: y)) } }.count
+        check(kind(jpeg) == .jpeg && now.width == 960 && half.allSatisfy { now[Int($0.midX), Int($0.midY)].prefix(3).allSatisfy { $0 < 12 } } && far * 1000 < now.width * now.height, "a JPEG stays a JPEG: black where it was hidden, and elsewhere as it was but for being saved again (\(far) of its \(now.width * now.height) other pixels are more than a tenth off)")
+    } else {
+        check(false, "a copy of a JPEG can be saved")
+    }
+    let sideways = Fixture.photo("redact-turned.jpg", gps: true, turn: 6)
+    let savedTurned: ()? = try? Redaction.save([CGRect(x: 800, y: 1200, width: 200, height: 200)], of: sideways, to: turnedCopy, style: "block", workroom: room)
+    check(savedTurned != nil && kind(turnedCopy) == .jpeg && turn(turnedCopy) == 1 && place(turnedCopy) == 51.5007 && camera(turnedCopy) == "Dotkit" && Pixels(turnedCopy, upright: false).map { $0.width == 1200 && $0.height == 1600 && $0[900, 1300].prefix(3).allSatisfy { $0 < 12 } } == true, "boxes are measured on a photo as it is shown: one taken sideways comes out upright with the right part hidden, and keeps its place and camera")
+    func refusal(_ work: () throws -> Void) -> String {
+        do { try work() } catch { return error.localizedDescription }
+        return "saved"
+    }
+    check(refusal { try Redaction.save(boxes, of: shot.url, to: shot.url, style: "block", workroom: room) } == "The copy needs a place of its own." && refusal { try Redaction.save(boxes, of: Fixture.text("redact-not.png", "hello"), to: copy, style: "block", workroom: room) } == "This is not a picture that can be opened.", "it will not save over the picture itself, and says so when a file is no picture")
+
+    // Faces, found as Blur Faces finds them. The person is drawn from the emoji font.
+    let drawn = person(people[0].emoji, side: 1024)
+    let faces = (try? Redaction.faces(in: drawn)) ?? [], plain = (try? BlurFaces.faces(in: drawn)) ?? []
+    let covered = pixels(of: try? Redaction.hidden(faces, in: drawn, style: "block", workroom: room), as: "redact-face.png")
+    check(faces.count == 1 && plain.count == 1 && faces[0] == BlurFaces.widened(plain[0]).integral && covered.map { shades($0, faces[0]) == 1 } == true && ((try? Redaction.faces(in: shot.image)) ?? [CGRect.zero]).isEmpty, "\"Find faces\" gives a box round a face, hair and chin included, and none where there is no face: \(faces.map { "\(Int($0.width)) wide at \(Int($0.minX)), \(Int($0.minY))" })")
+
+    // Many at once, and nothing left lying about.
+    let alone = (0..<12).map { index in (try? Redaction.hidden([boxes[index]], in: shot.image, style: Redaction.styles[index % 3].0, workroom: room))?.dataProvider?.data as Data? }
+    var together = [Data?](repeating: nil, count: 12)
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: 12) { index in
+        let made = (try? Redaction.hidden([boxes[index]], in: shot.image, style: Redaction.styles[index % 3].0, workroom: room))?.dataProvider?.data as Data?
+        lock.lock()
+        together[index] = made
+        lock.unlock()
+    }
+    check(alone.allSatisfy { $0 != nil } && together == alone, "a dozen pictures worked on at once come out the same as each done alone")
+    let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: room.path)) ?? ["?"]
+    check(leftovers.isEmpty, "nothing is left where the picture was laid while it was worked on \(leftovers)")
+    check(before != nil && (try? Data(contentsOf: shot.url)) == before, "the original is unchanged")
 }
