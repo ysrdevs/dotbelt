@@ -504,6 +504,7 @@ func checkGIF() {
     checkColours()
     checkVideoLooks()
     checkImagesToGIF()
+    checkGuess()
 }
 
 /// A picture file made of the given dots, kept exactly.
@@ -1030,4 +1031,27 @@ private func checkColours() {
             check(false, "three scenes make three frames")
         }
     }
+}
+
+// MARK: The size said before it runs
+
+/// Video to GIF says about how large the GIF will be before it is made.
+private func checkGuess() {
+    section("Video to GIF: the size, before it runs")
+    let tool = VideoToGIF()
+    let short = Fixture.video("guess-short.mp4", seconds: 3), long = Fixture.video("guess-long.mp4", seconds: 8)
+    for (name, changes) in [("as it comes", [:]), ("small and narrow", ["look": "small", "width": "320"]), ("best at 24 a second", ["look": "best", "fps": "24"])] as [(String, [String: String])] {
+        let settings = Settings(for: tool.options, changes)
+        let guess = VideoToGIF.guess([short, long], settings, stopped: { false }) ?? 0
+        let real = run(tool, [short, long], changes).reduce(Int64(0)) { $0 + ($1.file?.bytes ?? 0) }
+        print("     \(name): guessed \(Bytes.text(guess)), really \(Bytes.text(real))")
+        check(real > 0 && Double(guess) > Double(real) * 0.5 && Double(guess) < Double(real) * 2, "\(name), the guess for two videos is within half and double of what they really come to")
+    }
+    let usual = Settings(for: tool.options)
+    let said = tool.forecast([short], usual, stopped: { false }) ?? ""
+    check(said.hasPrefix("About ") && said.count < 16, "it is said in a few words: \(said)")
+    check(tool.forecast([Fixture.text("guess-not.mp4", "not a video")], usual, stopped: { false }) == nil, "nothing is said of a file that is not a video")
+    check(VideoToGIF.guess([short, long], usual, stopped: { true }) == nil, "a guess that is no longer wanted stops and says nothing")
+    let left = ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("dotkit-guess-") }
+    check(left.isEmpty, "and no working files are left behind")
 }

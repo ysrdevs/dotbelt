@@ -120,6 +120,13 @@ struct FileToolView: View {
             Spacer()
             switch session.phase {
             case .idle:
+                if let forecast = session.forecast {
+                    Text(forecast)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Ink.secondary)
+                        .padding(.trailing, 4)
+                        .transition(.opacity)
+                }
                 MainButton(title: runTitle, enabled: session.ready) { session.run() }
                     .keyboardShortcut(.defaultAction)
             case .working:

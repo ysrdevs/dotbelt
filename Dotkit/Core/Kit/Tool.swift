@@ -334,6 +334,14 @@ extension FileTool {
     var least: Int { 1 }
 }
 
+/// A file tool that can say, before it runs, about how large what it makes will be.
+protocol Forecasting {
+    /// A few words for the page, such as "About 12 MB", for these files with these settings. It is
+    /// called on a background thread, again whenever the files or the settings change, and `stopped`
+    /// says when the answer is no longer wanted. Nil when it cannot tell.
+    func forecast(_ inputs: [URL], _ settings: Settings, stopped: @escaping () -> Bool) -> String?
+}
+
 /// A file tool that turns each file into a result of its own. A file that fails does not stop the
 /// others. Several files are worked on at once, so `make` runs on many threads at the same time: it
 /// must keep nothing between calls but what it reads from the job.

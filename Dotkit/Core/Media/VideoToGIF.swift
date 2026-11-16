@@ -57,14 +57,16 @@ struct VideoToGIF: EachFileTool {
         return Output(source: input, file: place, note: "\(frames) frames")
     }
 
-    /// Writes `movie` as a GIF at `place` and says how many frames it took.
-    static func write(_ movie: Movie, to place: URL, fps: Int, width: Int, look: GIFLook, _ job: Job) throws -> Int {
+    /// Writes `movie` as a GIF at `place` and says how many frames it took. `only` keeps it to a
+    /// stretch of the video, in the video's own time.
+    static func write(_ movie: Movie, to place: URL, fps: Int, width: Int, look: GIFLook, only: CMTimeRange? = nil, _ job: Job) throws -> Int {
+        let range = only ?? movie.range
         let fps = max(fps, 1)
         let shown = movie.shown
         var width = CGFloat(width)
         if width < 1 || width > shown.width { width = shown.width }
         let size = CGSize(width: width, height: max(1, (shown.height * width / shown.width).rounded()))
-        let count = max(1, Int((movie.range.duration.seconds * Double(fps)).rounded()))
+        let count = max(1, Int((range.duration.seconds * Double(fps)).rounded()))
 
         // The video is read from start to end, drawn the right way up at the GIF's size, a frame for
         // each tick of the GIF's clock. Asking for single frames by their time instead is five times
@@ -75,7 +77,7 @@ struct VideoToGIF: EachFileTool {
         } catch {
             throw Movie.problem(error, or: "The video could not be read.")
         }
-        let scene = Recode.Stage.Scene(track: movie.picture, range: movie.range, stored: movie.stored, turn: movie.turn)
+        let scene = Recode.Stage.Scene(track: movie.picture, range: range, stored: movie.stored, turn: movie.turn)
         let from = AVAssetReaderVideoCompositionOutput(
             videoTracks: [movie.picture], videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         )
@@ -83,7 +85,7 @@ struct VideoToGIF: EachFileTool {
         from.alwaysCopiesSampleData = false
         guard reader.canAdd(from) else { throw Problem("The video could not be read.") }
         reader.add(from)
-        reader.timeRange = movie.range
+        reader.timeRange = range
         guard reader.startReading() else { throw Movie.problem(reader.error, or: "The video could not be read.") }
 
         let file = try GIFWriter(at: place, width: Int(size.width), height: Int(size.height), look: look)
@@ -100,7 +102,7 @@ struct VideoToGIF: EachFileTool {
                     let next = from.copyNextSampleBuffer()
                     watch.beat()
                     guard let piece = next else { return false }
-                    let time = CMSampleBufferGetPresentationTimeStamp(piece) - movie.range.start
+                    let time = CMSampleBufferGetPresentationTimeStamp(piece) - range.start
                     let tick = Int((time.seconds * Double(fps)).rounded())
                     guard tick < count else { return false }
                     guard tick > last, let dots = CMSampleBufferGetImageBuffer(piece), let frame = VideoToGIF.image(of: dots) else {
@@ -126,6 +128,35 @@ struct VideoToGIF: EachFileTool {
             file.abandon()
             throw error
         }
+    }
+
+    /// About how many bytes the GIFs of these videos will come to, without making them. A short
+    /// stretch from the middle of each is made for real, and so is its first frame alone, which a
+    /// GIF always stores whole; the rest of the video is taken to go on as that stretch does. Only the
+    /// first few videos are tried, and the others are taken to be like them. Nil when none could be read.
+    static func guess(_ inputs: [URL], _ settings: Settings, stopped: @escaping () -> Bool) -> Int64? {
+        let fps = max(settings.whole("fps"), 1), width = settings.whole("width"), look = VideoToGIF.look(settings["look"])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dotkit-guess-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let job = Job(inputs: [], settings: settings, folder: folder, stopped: stopped)
+        var total = 0.0, tried = 0
+        for input in inputs.prefix(6) {
+            if stopped() { return nil }
+            guard let movie = try? Movie.open(input) else { continue }
+            let length = movie.range.duration.seconds, tick = 1 / Double(fps)
+            let piece = min(2, length)
+            let start = movie.range.start + CMTime(seconds: max(0, (length - piece) / 2), preferredTimescale: 600)
+            let stretch = folder.appendingPathComponent("stretch.gif"), single = folder.appendingPathComponent("single.gif")
+            guard (try? write(movie, to: stretch, fps: fps, width: width, look: look, only: CMTimeRange(start: start, duration: CMTime(seconds: piece, preferredTimescale: 600)), job)) != nil,
+                  (try? write(movie, to: single, fps: fps, width: width, look: look, only: CMTimeRange(start: start, duration: CMTime(seconds: tick, preferredTimescale: 600)), job)) != nil
+            else { continue }
+            let first = Double(single.bytes), after = max(Double(stretch.bytes) - first, 0)
+            total += first + after / max(piece - tick, tick) * max(length - tick, 0)
+            tried += 1
+        }
+        guard tried > 0, !stopped() else { return nil }
+        return Int64(total * Double(inputs.count) / Double(tried))
     }
 
     /// A picture made from a frame of the video, with a copy of its dots. The frame says which colours
@@ -196,5 +227,14 @@ final class ReadWatch: @unchecked Sendable {
         lock.lock()
         done = true
         lock.unlock()
+    }
+}
+
+extension VideoToGIF: Forecasting {
+    func forecast(_ inputs: [URL], _ settings: Settings, stopped: @escaping () -> Bool) -> String? {
+        guard let bytes = VideoToGIF.guess(inputs, settings, stopped: stopped), bytes > 0 else { return nil }
+        // A guess is given to two figures and no more.
+        let figures = pow(10, max(floor(log10(Double(bytes))) - 1, 0))
+        return "About " + Bytes.text(Int64((Double(bytes) / figures).rounded() * figures))
     }
 }

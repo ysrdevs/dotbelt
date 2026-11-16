@@ -10,7 +10,7 @@
 
 - Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key.
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
-- Only what macOS already has is used. Nothing is downloaded or installed.
+- Nothing is downloaded or installed when you use it. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
 Needs macOS 14 or later.
 
@@ -91,8 +91,14 @@ xcodebuild -project Dotkit.xcodeproj -scheme Dotkit -configuration Release build
 Every tool is run with no app on files made up for the purpose, and what comes out is read back. Nothing outside the folder you give is written, and nothing goes to the Trash.
 
 ```bash
+Vendor/build.sh build/codecs
+```
+
+```bash
 swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
 ```
+
+The first command builds the MP3 and WebP libraries where the checks look for them. Without it everything else is still checked, and the run says those two were not.
 
 The app can also take a picture of itself with a tool open and files in it. The switches are listed in `Dotkit/App/AppDelegate.swift`.
 
@@ -112,10 +118,10 @@ A tool is one file. It says what it is called, what it takes and what settings i
 - `Dotkit/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
 - `Dotkit/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
 - `Tools`: checks, a sheet of every icon, the icon bake and the app icon
+- `Vendor`: the sources of LAME and libwebp, unchanged, and the script that builds them
 
 ## What it does not do
 
-- Write MP3 or WebP files. macOS can read them but not write them.
 - Download videos from websites.
 - Open a packed RAR for certain: only ones made by hand could be tried, as nothing on a Mac makes them.
 - Lock a PDF with an accent or an emoji in its password while printing or copying is switched off. The Mac's own PDF reader would not open it.
@@ -124,4 +130,9 @@ A tool is one file. It says what it is called, what it takes and what settings i
 
 ## Licence
 
-MIT. See `LICENSE`.
+Dotkit is MIT. See `LICENSE`.
+
+Two libraries come inside the app, each under its own licence, with their sources in `Vendor`:
+
+- LAME 3.100, which writes MP3: LGPL. It is a separate library in the app, `libmp3lame.dylib`, so you can put your own build in its place.
+- libwebp 1.6.0, which writes WebP: BSD.

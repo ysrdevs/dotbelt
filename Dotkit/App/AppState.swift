@@ -202,8 +202,15 @@ final class FileSession: ObservableObject {
     }
 
     let tool: FileTool
-    @Published var items: [Item] = []
-    @Published var settings: Settings
+    @Published var items: [Item] = [] {
+        didSet { foresee() }
+    }
+    @Published var settings: Settings {
+        didSet { foresee() }
+    }
+    /// About how large the results will be, for the tools that can tell before they run.
+    @Published private(set) var forecast: String?
+    private var foreseeing = StopFlag()
     @Published private(set) var phase = Phase.idle
     @Published private(set) var made: [Made] = []
     @Published var problem: String?
@@ -227,6 +234,26 @@ final class FileSession: ObservableObject {
 
     func remove(_ item: Item) {
         items.removeAll { $0.id == item.id }
+    }
+
+    /// Works out the forecast again, a moment after the files or the settings last changed. Only the
+    /// latest answer is shown, and one that is no longer wanted is told to stop.
+    private func foresee() {
+        foreseeing.set()
+        let flag = StopFlag()
+        foreseeing = flag
+        forecast = nil
+        guard let teller = tool as? Forecasting, !items.isEmpty else { return }
+        let inputs = items.map(\.url), settings = self.settings
+        Trial.busy = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            let words = flag.isSet ? nil : teller.forecast(inputs, settings, stopped: { flag.isSet })
+            DispatchQueue.main.async {
+                guard let self, self.foreseeing === flag else { return }
+                Trial.busy = false
+                self.forecast = words
+            }
+        }
     }
 
     func move(_ item: Item, by step: Int) {
