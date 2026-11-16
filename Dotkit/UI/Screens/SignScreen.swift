@@ -304,11 +304,11 @@ struct SignScreen: View {
                 Group {
                     switch model.phase {
                     case .empty:
-                        DropHint(symbol: "signature", color: color, title: "Drop a PDF to sign", lit: targeted) { choose() }
+                        DropHint(symbol: "pencil.line", color: color, title: "Drop a PDF to sign", lit: targeted) { choose() }
                     case .locked:
                         locked
                     case .failed where model.picture == nil:
-                        DropHint(symbol: "signature", color: color, title: "Drop another PDF", lit: targeted) { choose() }
+                        DropHint(symbol: "pencil.line", color: color, title: "Drop another PDF", lit: targeted) { choose() }
                     default:
                         sheet
                     }

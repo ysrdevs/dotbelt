@@ -6,7 +6,7 @@ import Foundation
 struct FindReplace: TextTool {
     let info = ToolInfo(
         id: "find-replace", name: "Find & Replace", summary: "Swap a word or phrase everywhere in a text.",
-        group: .text, symbol: "text.magnifyingglass",
+        group: .text, symbol: "arrow.triangle.swap",
         words: ["search", "substitute", "swap", "change", "remove", "delete", "regex", "pattern", "sed"]
     )
     let slots = [

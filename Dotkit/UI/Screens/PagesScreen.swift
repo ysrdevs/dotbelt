@@ -229,13 +229,13 @@ struct PagesScreen: View {
             Group {
                 switch model.phase {
                 case .empty:
-                    DropHint(symbol: "rectangle.grid.2x2.fill", color: color, title: "Drop a PDF to put in order", lit: targeted) {
+                    DropHint(symbol: "square.grid.3x3.fill", color: color, title: "Drop a PDF to put in order", lit: targeted) {
                         if let first = Dropped.choose(folders: false, kinds: [.pdf]).first { model.open(first) }
                     }
                 case .locked:
                     locked
                 case .failed where model.leaves.isEmpty:
-                    DropHint(symbol: "rectangle.grid.2x2.fill", color: color, title: "Drop another PDF", lit: targeted) {
+                    DropHint(symbol: "square.grid.3x3.fill", color: color, title: "Drop another PDF", lit: targeted) {
                         if let first = Dropped.choose(folders: false, kinds: [.pdf]).first { model.open(first) }
                     }
                 default:
