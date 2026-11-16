@@ -167,11 +167,7 @@ enum LargeFiles {
     /// How something is binned: moved to the Trash, where it can be put back from. The answer is
     /// where it landed, if macOS says. Everything this tool removes goes through here, so the
     /// checks can put a stand-in in its place and never reach the real Trash.
-    static var bin: (URL) throws -> URL? = { url in
-        var landed: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &landed)
-        return landed as URL?
-    }
+    static var bin: (URL) throws -> URL? = { url in try Bin.move(url) }
 
     /// Bins `item`, and gives back what was found without it. Throws, with nothing changed, if it
     /// could not be moved.

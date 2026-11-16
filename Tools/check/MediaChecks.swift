@@ -1370,7 +1370,10 @@ private func checkTrimVideo(_ shots: Shots) {
     print("     shuffled.mov: stored in the order \(order.prefix(8).map { Int(($0.time * 30).rounded()) }), key frames at \(order.filter(\.key).map(\.time))")
     let cut = run(tool, [shuffled], ["from": "2", "cut": "fast"]).first
     print("     fast from 2 seconds: frames \(Reel.numbers(cut?.file).first ?? -1) to \(Reel.numbers(cut?.file).last ?? -1), note \"\(cut?.note ?? "")\"")
-    check(order.map(\.time) != order.map(\.time).sorted() && Reel.numbers(cut?.file) == Reel.span(45, 90) && cut?.file?.pathExtension == "mov", "a MOV whose frames are stored out of order is cut at its key frame too, and stays a MOV")
+    // The encoder does not always put key frames where it was asked to, so the cut is looked for at
+    // the last key frame this file really has before two seconds.
+    let keyBefore = Int(((order.filter(\.key).map(\.time).filter { $0 <= 2.0001 }.max() ?? 0) * 30).rounded())
+    check(order.map(\.time) != order.map(\.time).sorted() && Reel.numbers(cut?.file) == Reel.span(keyBefore, 90) && cut?.file?.pathExtension == "mov", "a MOV whose frames are stored out of order is cut at its key frame too, and stays a MOV")
     check(Reel.numbers(run(tool, [shuffled], ["from": "2", "to": "2.5"]).first?.file) == Reel.span(60, 75), "and exactly, on the very frame")
 
     // A video that was cut before can start part way into its stored frames, which keep their old times.

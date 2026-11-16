@@ -5,7 +5,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Dotkit shows you your camera's picture in Camera &amp; Mic so you can check it before a call, and records nothing.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dotkit shows you how loud your microphone hears you in Camera &amp; Mic so you can check it before a call, and records nothing.</string>
+	<string>Dotkit shows how loud your microphone hears you in Camera &amp; Mic, and adds your voice to a screen recording when you ask for it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Dotkit writes out the speech in the files you give it. The sound never leaves this Mac.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

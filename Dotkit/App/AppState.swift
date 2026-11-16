@@ -74,14 +74,15 @@ final class AppState: ObservableObject {
     /// Whether a tool could do something with these files.
     static func fits(_ tool: Tool, _ urls: [URL]) -> Bool {
         if let tool = tool as? FileTool {
-            if tool.takesFolders { return true }
+            // A tool that takes things as they are fits when it takes anything, or one of these is its kind.
+            if tool.takesFolders { return tool.accepts.contains(.item) || urls.contains { $0.isOne(of: tool.accepts) } }
             // What is inside a folder is not looked at here; it might fit. An app is a folder too, but
             // one that is never opened up.
             return urls.contains { ($0.isFolder && !$0.isPackage) || $0.isOne(of: tool.accepts) }
         }
         switch tool.info.id {
         case "batch-rename": return true
-        case "find-duplicates": return urls.contains { $0.isFolder }
+        case "find-duplicates", "large-files": return urls.contains { $0.isFolder && !$0.isPackage }
         case "qr-code": return urls.contains { $0.isOne(of: [.image]) }
         case "uninstall-apps": return urls.contains { $0.pathExtension.lowercased() == "app" }
         case "organise-pages", "sign-pdf": return urls.contains { $0.isOne(of: [.pdf]) }
@@ -110,6 +111,8 @@ final class AppState: ObservableObject {
                     QRModel.shared.read(picture)
                 } else if id == "uninstall-apps" {
                     UninstallModel.shared.add(held)
+                } else if id == "large-files" {
+                    LargeFilesModel.shared.add(held)
                 } else if id == "organise-pages", let pdf = held.first(where: { $0.isOne(of: [.pdf]) }) {
                     PagesModel.shared.open(pdf)
                 } else if id == "sign-pdf", let pdf = held.first(where: { $0.isOne(of: [.pdf]) }) {
@@ -154,6 +157,7 @@ enum Noun {
         if all(.pdf) { return one ? "PDF" : "PDFs" }
         if all(.movie) { return one ? "video" : "videos" }
         if all(.audio) { return one ? "audio file" : "audio files" }
+        if all(.applicationBundle) { return one ? "app" : "apps" }
         if tool.takesFolders, kinds.isEmpty || kinds == [.folder] { return one ? "folder" : "folders" }
         return one ? "file" : "files"
     }

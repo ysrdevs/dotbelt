@@ -45,18 +45,17 @@ extension URL {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
     }
 
-    /// A folder that Finder shows as one thing, such as an app.
+    /// A folder that Finder shows as one thing, such as an app or a photo library. The disk is asked,
+    /// since a name alone does not say.
     var isPackage: Bool {
-        isFolder && kind?.conforms(to: .package) == true
+        (try? resourceValues(forKeys: [.isPackageKey]).isPackage) == true
     }
 
-    /// The kind of file this is, going by its name. Some kinds are folders that Finder shows as one
-    /// thing, such as a text document with pictures (.rtfd), and are only found when asked for as such.
+    /// The kind of file this is, going by its name. A folder that Finder shows as one thing is looked
+    /// up as such: an app is an app, not a file whose name happens to end in ".app".
     var kind: UTType? {
-        let plain = UTType(filenameExtension: pathExtension)
-        if let plain, !plain.isDynamic { return plain }
-        if let bundle = UTType(filenameExtension: pathExtension, conformingTo: .package), !bundle.isDynamic { return bundle }
-        return plain
+        if isPackage, let bundle = UTType(filenameExtension: pathExtension, conformingTo: .package), !bundle.isDynamic { return bundle }
+        return UTType(filenameExtension: pathExtension)
     }
 
     /// Whether this file is one of `kinds`.
@@ -95,7 +94,7 @@ enum FileList {
     static func gather(_ dropped: [URL], kinds: [UTType]) -> [URL] {
         var found: [URL] = []
         for url in dropped {
-            if url.isFolder, url.kind?.conforms(to: .package) != true {
+            if url.isFolder, !url.isPackage {
                 let walker = FileManager.default.enumerator(
                     at: url, includingPropertiesForKeys: [.isDirectoryKey],
                     options: [.skipsHiddenFiles, .skipsPackageDescendants]
