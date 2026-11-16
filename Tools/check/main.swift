@@ -14,6 +14,9 @@ import Foundation
 scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files").absoluteURL
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+// The libraries that write MP3 and WebP are looked for in the folder given second, or in build/codecs
+// where this was started from. Without them those two kinds are not checked, and that is said.
+Codecs.folders = [URL(fileURLWithPath: CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "build/codecs").absoluteURL]
 // Anything a tool moves to the Trash goes to a folder in here instead. The real Trash is never touched.
 Bin.standIn = scratch.appendingPathComponent("trash", isDirectory: true)
 
@@ -41,6 +44,8 @@ checkGIF()
 checkLock()
 #elseif ONLY_APPS
 checkApps()
+#elseif ONLY_CODECS
+checkCodecs()
 #else
 checkKit()
 checkImages()
@@ -54,6 +59,7 @@ checkMac()
 checkGIF()
 checkLock()
 checkApps()
+checkCodecs()
 section("Catalog")
 check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
 check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")

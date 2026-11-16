@@ -14,7 +14,8 @@ struct CompressImages: EachFileTool {
     let options = [
         Option(key: "quality", label: "Quality", kind: .pick([("high", "High"), ("balanced", "Balanced"), ("small", "Small")]), start: "balanced"),
         Option(
-            key: "format", label: "Save as", kind: .pick([("same", "Same"), ("jpeg", "JPEG"), ("heic", "HEIC")]), start: "same",
+            key: "format", label: "Save as",
+            kind: .pick([("same", "Same"), ("jpeg", "JPEG"), ("heic", "HEIC")] + (WebP.available ? [("webp", "WebP")] : [])), start: "same",
             hint: "PNG and TIFF pictures shrink most when saved as JPEG or HEIC."
         ),
         Option(
@@ -43,22 +44,28 @@ struct CompressImages: EachFileTool {
         switch job.settings["format"] {
         case "jpeg": type = .jpeg
         case "heic": type = .heic
+        case "webp" where WebP.available: type = .webP
         default:
             // Kinds that cannot be written back are saved as JPEG.
             if !ImageKinds.writable.contains(type) { type = .jpeg }
         }
 
         let place = job.place(like: input, ImageKinds.ending(type, like: input))
-        guard let target = CGImageDestinationCreateWithURL(place as CFURL, type.identifier as CFString, 1, nil) else {
-            throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
-        }
-        var how: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
         let side = job.settings.whole("side")
-        if side > 0 { how[kCGImageDestinationImageMaxPixelSize] = side }
-        CGImageDestinationAddImageFromSource(target, source, 0, how as CFDictionary)
-        guard CGImageDestinationFinalize(target) else {
-            try? FileManager.default.removeItem(at: place)
-            throw Problem("The picture could not be saved.")
+        if type == .webP {
+            // macOS does not write WebP; the library that comes with the app does.
+            try WebP.save(try Picture.load(input, longest: side > 0 ? side : nil), to: place, quality: quality)
+        } else {
+            guard let target = CGImageDestinationCreateWithURL(place as CFURL, type.identifier as CFString, 1, nil) else {
+                throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
+            }
+            var how: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+            if side > 0 { how[kCGImageDestinationImageMaxPixelSize] = side }
+            CGImageDestinationAddImageFromSource(target, source, 0, how as CFDictionary)
+            guard CGImageDestinationFinalize(target) else {
+                try? FileManager.default.removeItem(at: place)
+                throw Problem("The picture could not be saved.")
+            }
         }
 
         // When saving again made it no smaller, keep the original's bytes instead.

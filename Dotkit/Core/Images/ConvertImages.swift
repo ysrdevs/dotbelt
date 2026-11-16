@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// Saves pictures as another kind of file, the right way up and with their details kept.
 struct ConvertImages: EachFileTool {
     let info = ToolInfo(
-        id: "convert-images", name: "Convert Images", summary: "Save pictures as JPEG, PNG, HEIC or TIFF.",
+        id: "convert-images", name: "Convert Images", summary: "Save pictures as JPEG, PNG, HEIC, WebP or TIFF.",
         group: .images, symbol: "arrow.left.arrow.right", words: ["format", "change", "export", "jpg", "png", "heic", "tiff", "webp"]
     )
     let accepts: [UTType] = [.image]
@@ -18,11 +18,11 @@ struct ConvertImages: EachFileTool {
         let value: String, label: String, type: UTType, lossy: Bool
     }
 
-    /// The kinds this Mac can write. WebP is only offered where it can be.
+    /// The kinds that can be written. WebP is only offered where it can be.
     private static let kinds = [
         Kind(value: "jpeg", label: "JPEG", type: .jpeg, lossy: true), Kind(value: "png", label: "PNG", type: .png, lossy: false),
-        Kind(value: "heic", label: "HEIC", type: .heic, lossy: true), Kind(value: "tiff", label: "TIFF", type: .tiff, lossy: false),
-        Kind(value: "webp", label: "WebP", type: .webP, lossy: true),
+        Kind(value: "heic", label: "HEIC", type: .heic, lossy: true), Kind(value: "webp", label: "WebP", type: .webP, lossy: true),
+        Kind(value: "tiff", label: "TIFF", type: .tiff, lossy: false),
     ].filter { ImageKinds.writable.contains($0.type) }
 
     init() {

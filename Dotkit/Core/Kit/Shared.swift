@@ -21,10 +21,11 @@ enum PDFFile {
 }
 
 enum ImageKinds {
-    /// The kinds of picture this Mac can write.
+    /// The kinds of picture that can be written: those macOS writes, and WebP when the library that
+    /// writes it is in this copy of the app.
     static let writable: Set<UTType> = Set(
         (CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) }
-    )
+    ).union(WebP.available ? [.webP] : [])
 
     /// How many pictures to work on at once when these kinds may be written. HEIC and AVIF are made
     /// by the video chip, which takes a lot of memory for each picture it has in hand and is no
@@ -77,6 +78,8 @@ enum Picture {
     static func save(
         _ image: CGImage, to url: URL, as type: UTType, quality: Double = 0.9, properties: [CFString: Any] = [:]
     ) throws {
+        // macOS does not write WebP; the library that comes with the app does.
+        if type == .webP { return try WebP.save(image, to: url, quality: quality) }
         guard let target = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
         }

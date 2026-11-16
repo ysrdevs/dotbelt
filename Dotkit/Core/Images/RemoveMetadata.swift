@@ -49,6 +49,11 @@ struct RemoveMetadata: EachFileTool {
             return Output(source: input, file: place)
         }
         try? FileManager.default.removeItem(at: place)
+        if type == .webP {
+            // A WebP made here holds the picture and nothing else, so saving it again is all it takes.
+            try WebP.save(try Picture.load(input), to: place, quality: 0.92)
+            return Output(source: input, file: place)
+        }
         do {
             try RemoveMetadata.saveAgain(source, to: place, as: type, all: all, job)
             guard RemoveMetadata.isClean(place, all: all) else { throw Problem("The details could not be taken out of this picture.") }

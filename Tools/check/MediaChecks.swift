@@ -689,10 +689,10 @@ func checkMedia() {
         let kinds = tool.options[0]
         if case .pick(let choices) = kinds.kind {
             print("     this Mac \(ConvertAudio.writesFLAC ? "can" : "cannot") write FLAC; offered: \(choices.map(\.1))")
-            check(choices.map(\.0) == ["m4a", "wav", "aiff"] + (ConvertAudio.writesFLAC ? ["flac"] : []) && !choices.contains { $0.0 == "mp3" }, "Convert Audio offers M4A, WAV, AIFF, and FLAC only where it can be written; never MP3")
+            check(choices.map(\.0) == (MP3File.available ? ["mp3"] : []) + ["m4a", "wav", "aiff"] + (ConvertAudio.writesFLAC ? ["flac"] : []), "Convert Audio offers M4A, WAV and AIFF, and MP3 and FLAC only where they can be written")
         }
-        check(kinds.hint == "MP3 can be read, but macOS cannot write it.", "the reason there is no MP3 is given")
-        check(tool.options[1].when?(Settings(["format": "m4a"])) == true && tool.options[1].when?(Settings(["format": "wav"])) == false, "the bitrate is only offered for M4A")
+        check(MP3File.available ? kinds.hint == nil : kinds.hint == "MP3 can be read, but this copy cannot write it.", "where there is no MP3, the reason is given")
+        check(tool.options[1].when?(Settings(["format": "m4a"])) == true && tool.options[1].when?(Settings(["format": "mp3"])) == true && tool.options[1].when?(Settings(["format": "wav"])) == false, "the bitrate is only offered for M4A and MP3")
 
         let made = run(tool, [wave]).first?.file
         check(made.map { $0.pathExtension == "m4a" && inside($0).sound == "aac " && near(playingTime($0), 2) && near(tone($0).pitch, 440, 5) && tone($0).level > 0.2 } == true, "a WAV becomes an M4A that plays as long and sounds the same")
@@ -1841,7 +1841,10 @@ private func checkTrimAudio() {
     try? Data((0..<100).flatMap { _ in [0xFF, 0xFB, 0x90, 0x00] + [UInt8](repeating: 0, count: 413) }).write(to: quiet)
     let other = run(tool, [quiet], ["from": "0.5", "to": "1.5"]).first
     print("     an MP3 of \(playingTime(quiet)) s, from 0.5 to 1.5: \(other?.file?.lastPathComponent ?? other?.note ?? ""), \(other?.file.map { playingTime($0) } ?? 0) s")
-    check(other?.file.map { $0.pathExtension == "m4a" && inside($0).sound == "aac " && near(playingTime($0), 1, 0.005) } == true, "an MP3, which macOS cannot write, becomes an M4A")
+    // With the library that writes MP3 it stays an MP3; without it, it becomes an M4A.
+    check(other?.file.map { file in
+        MP3File.available ? file.pathExtension == "mp3" && near(playingTime(file), 1, 0.06) : file.pathExtension == "m4a" && inside(file).sound == "aac " && near(playingTime(file), 1, 0.005)
+    } == true, "an MP3 stays an MP3 where it can be written, and becomes an M4A where it cannot")
 
     // Fades: half a second at each cut.
     let hard = run(tool, [wave], ["from": "1", "to": "3"]).first?.file, soft = run(tool, [wave], ["from": "1", "to": "3", "fade": "yes"]).first?.file

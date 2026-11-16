@@ -44,7 +44,7 @@ private func checkConvert() {
 
     let choices: [String] = { if case .pick(let all) = tool.options[0].kind { return all.map(\.0) } else { return [] } }()
     print("     choices: \(choices.joined(separator: ", "))")
-    check(Array(choices.prefix(4)) == ["jpeg", "png", "heic", "tiff"], "Convert Images offers JPEG, PNG, HEIC and TIFF")
+    check(choices == ["jpeg", "png", "heic"] + (WebP.available ? ["webp"] : []) + ["tiff"], "Convert Images offers JPEG, PNG, HEIC and TIFF, and WebP where it can be written")
     check(choices.contains("webp") == ImageKinds.writable.contains(.webP), "WebP is offered only if this Mac can write it (here it \(ImageKinds.writable.contains(.webP) ? "can" : "cannot"))")
     let shown = { (format: String) in tool.options[1].when?(Settings(["format": format])) ?? true }
     check(shown("jpeg") && shown("heic") && !shown("png") && !shown("tiff"), "the quality slider shows for JPEG and HEIC and hides for PNG and TIFF")

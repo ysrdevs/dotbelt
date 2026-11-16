@@ -59,6 +59,9 @@ struct TrimAudio: EachFileTool {
         case "flac" where ConvertAudio.writesFLAC:
             place = job.place(like: input)
             try work.save(to: place, as: kAudioFileFLACType, job)
+        case "mp3" where MP3File.available:
+            place = job.place(like: input)
+            try work.saveMP3(to: place, job)
         default:
             place = job.place(like: input, "m4a")
             try work.saveM4A(to: place, job)
@@ -182,6 +185,24 @@ struct SoundCut {
                     samples.storeBytes(of: quieter, toByteOffset: place, as: Int16.self)
                 }
             }
+        }
+    }
+
+    /// Saves it as an MP3, with LAME. Given no bitrate, it keeps about as many bits for each second as
+    /// the sound had.
+    func saveMP3(to place: URL, kbps: Int? = nil, _ job: Job) throws {
+        let plain = Plain(rate: sound.rate, channels: min(sound.channels, 2), bits: 16, fraction: false)
+        var each = kbps ?? 192
+        if kbps == nil, let had = (try? Wait.on { try await sound.track.load(.estimatedDataRate) }).map({ Double($0) }), had > 0 {
+            each = MP3File.rates.min { abs(Double($0 * 1000) - had) < abs(Double($1 * 1000) - had) } ?? 192
+        }
+        let file = try MP3File(at: place, rate: plain.rate, channels: plain.channels, kbps: each)
+        do {
+            try pour(plain, job) { samples, some, _ in try file.add(samples, frames: some) }
+            try file.finish()
+        } catch {
+            file.abandon()
+            throw Movie.problem(error, or: SoundCut.unsaved)
         }
     }
 

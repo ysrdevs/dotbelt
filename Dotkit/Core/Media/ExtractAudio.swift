@@ -14,7 +14,8 @@ struct ExtractAudio: EachFileTool {
     let doing = "Extracting"
     let options = [
         Option(
-            key: "format", label: "Save as", kind: .pick([("m4a", "M4A"), ("wav", "WAV")]), start: "m4a",
+            key: "format", label: "Save as",
+            kind: .pick([("m4a", "M4A")] + (MP3File.available ? [("mp3", "MP3")] : []) + [("wav", "WAV")]), start: "m4a",
             hint: "M4A is small, and loses nothing when the video's sound is already AAC. WAV is large and plays anywhere."
         ),
     ]
@@ -22,6 +23,11 @@ struct ExtractAudio: EachFileTool {
     func make(_ input: URL, _ job: Job) throws -> Output {
         let sound = try Soundtrack.open(input, unreadable: Movie.unreadable, silent: "This video has no sound.")
         var work = Recode(asset: sound.asset, length: sound.range.end)
+        if job.settings["format"] == "mp3", MP3File.available {
+            let place = job.place(like: input, "mp3")
+            try SoundCut(sound: sound, range: sound.range).saveMP3(to: place, kbps: sound.channels > 1 ? 192 : 128, job)
+            return Output(source: input, file: place)
+        }
         if job.settings["format"] == "wav" {
             work.audio = .mix([sound.track], form: Recode.Form.wav(for: sound))
             let place = job.place(like: input, "wav")

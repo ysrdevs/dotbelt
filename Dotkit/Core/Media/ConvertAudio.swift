@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 /// Saves sound files as another kind of sound file.
 struct ConvertAudio: EachFileTool {
     let info = ToolInfo(
-        id: "convert-audio", name: "Convert Audio", summary: "Save sound files as M4A, WAV, AIFF or FLAC.",
+        id: "convert-audio", name: "Convert Audio", summary: "Save sound files as MP3, M4A, WAV, AIFF or FLAC.",
         group: .media, symbol: "waveform", words: ["sound", "music", "song", "mp3", "aac", "m4a", "wav", "aiff", "flac", "format"]
     )
     let accepts: [UTType] = [.audio]
@@ -22,16 +22,18 @@ struct ConvertAudio: EachFileTool {
 
     var options: [Option] {
         var kinds = [("m4a", "M4A"), ("wav", "WAV"), ("aiff", "AIFF")]
+        // MP3 is written by LAME, which comes inside the app. A copy built without it leaves MP3 out.
+        if MP3File.available { kinds.insert(("mp3", "MP3"), at: 0) }
         if ConvertAudio.writesFLAC { kinds.append(("flac", "FLAC")) }
         return [
             Option(
                 key: "format", label: "Save as", kind: .pick(kinds), start: "m4a",
-                hint: "MP3 can be read, but macOS cannot write it."
+                hint: MP3File.available ? nil : "MP3 can be read, but this copy cannot write it."
             ),
             Option(
                 key: "bitrate", label: "Bitrate",
-                kind: .pick([("96", "96 kbps"), ("128", "128 kbps"), ("192", "192 kbps"), ("256", "256 kbps")]), start: "192",
-                when: { $0["format"] == "m4a" }
+                kind: .pick([("96", "96 kbps"), ("128", "128 kbps"), ("192", "192 kbps"), ("256", "256 kbps"), ("320", "320 kbps")]), start: "192",
+                when: { $0["format"] == "m4a" || $0["format"] == "mp3" }
             ),
         ]
     }
@@ -39,9 +41,13 @@ struct ConvertAudio: EachFileTool {
     func make(_ input: URL, _ job: Job) throws -> Output {
         let wrong = "This is not a sound file that this Mac can open."
         let sound = try Soundtrack.open(input, unreadable: wrong, silent: wrong)
-        let ending = ["wav", "aiff", "flac"].contains(job.settings["format"]) ? job.settings["format"] : "m4a"
+        let ending = ["wav", "aiff", "flac", "mp3"].contains(job.settings["format"]) ? job.settings["format"] : "m4a"
         let place = job.place(like: input, ending)
+        let bits = [96, 128, 192, 256, 320].contains(job.settings.whole("bitrate")) ? job.settings.whole("bitrate") : 192
         switch ending {
+        case "mp3":
+            guard MP3File.available else { throw Problem("This copy of \(Look.name) cannot save MP3.") }
+            try SoundCut(sound: sound, range: sound.range).saveMP3(to: place, kbps: bits, job)
         case "wav":
             try write(sound, to: place, as: kAudioFileWAVEType, job)
         case "aiff":
@@ -50,7 +56,6 @@ struct ConvertAudio: EachFileTool {
             guard ConvertAudio.writesFLAC else { throw Problem("This Mac cannot save FLAC.") }
             try write(sound, to: place, as: kAudioFileFLACType, job)
         default:
-            let bits = [96, 128, 192, 256].contains(job.settings.whole("bitrate")) ? job.settings.whole("bitrate") : 192
             var work = Recode(asset: sound.asset, length: sound.range.end)
             work.audio = .mix([sound.track], form: Recode.Form.aac(rate: sound.rate, channels: sound.channels, bits: bits * 1000))
             work.details = (try? Wait.on { try await sound.asset.load(.metadata) }) ?? []

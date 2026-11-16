@@ -87,6 +87,9 @@ enum Rework {
             guard let laid = flat.makeImage() else { throw Problem("The picture could not be saved.") }
             image = laid
         }
+        // macOS does not write WebP; the library that comes with the app does. A WebP made here holds
+        // the picture alone, in everyday colours, without the camera's details.
+        if type == .webP { return try WebP.save(image, to: url, quality: quality) }
         guard let target = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw Problem("This Mac cannot save \(type.localizedDescription ?? "that kind of picture").")
         }
