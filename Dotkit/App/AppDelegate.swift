@@ -123,10 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         present()
     }
 
-    /// A screen recording under way is finished off before the app goes, so that its file plays.
+    /// A recording under way, of the screen or of sound, is finished off before the app goes, so that its file plays.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard RecordModel.shared.isRecording else { return .terminateNow }
-        RecordModel.shared.finish { NSApp.reply(toApplicationShouldTerminate: true) }
+        guard RecordModel.shared.isRecording || RecordAudioModel.shared.isRecording else { return .terminateNow }
+        RecordModel.shared.finish { RecordAudioModel.shared.finish { NSApp.reply(toApplicationShouldTerminate: true) } }
         return .terminateLater
     }
 

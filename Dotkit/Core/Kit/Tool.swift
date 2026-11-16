@@ -337,6 +337,8 @@ protocol FileTool: Tool {
     var together: Bool { get }
     /// The fewest files it needs.
     var least: Int { get }
+    /// True when the order of the files matters to what is made, as it does when they are joined.
+    var inOrder: Bool { get }
     func run(_ job: Job) throws -> [Output]
 }
 
@@ -346,6 +348,7 @@ extension FileTool {
     var doing: String { "Working" }
     var together: Bool { false }
     var least: Int { 1 }
+    var inOrder: Bool { together }
 }
 
 /// A file tool that can say, before it runs, about how large what it makes will be.

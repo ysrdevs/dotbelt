@@ -13,6 +13,7 @@ struct ReplaceAudio: FileTool {
     let verb = "Replace"
     let doing = "Replacing"
     let together = true
+    let inOrder = false
     let least = 2
     let options = [
         Option(

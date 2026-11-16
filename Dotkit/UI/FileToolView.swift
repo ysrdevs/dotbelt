@@ -76,7 +76,7 @@ struct FileToolView: View {
                         FileRow(
                             item: item, made: session.result(for: item), working: session.isBusy(item), color: color,
                             idle: session.phase == .idle,
-                            ordered: tool.together, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
+                            ordered: tool.inOrder, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
                         )
                     }
                 }
@@ -87,7 +87,7 @@ struct FileToolView: View {
                 HStack {
                     QuietButton(title: "Add more…", symbol: "plus", height: 30) { choose() }
                     Spacer()
-                    if tool.together {
+                    if tool.inOrder {
                         Text("They are joined in this order.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Ink.faint)
@@ -251,6 +251,12 @@ struct FileRow: View {
         .onDrag { NSItemProvider(contentsOf: made?.output.file ?? item.url) ?? NSItemProvider() }
     }
 
+    /// The text a tool gave, when it is short enough to show in the row. Longer text is for copying.
+    private static func brief(_ output: Output) -> String {
+        guard let text = output.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.contains("\n") else { return "" }
+        return output.note.isEmpty || text.count <= 80 ? text : ""
+    }
+
     @ViewBuilder private var detail: some View {
         if let made, made.output.failed {
             Text(made.output.note)
@@ -261,7 +267,7 @@ struct FileRow: View {
             let note = made.output.note.isEmpty ? "" : " · " + made.output.note
             Text(made.bytes > 0
                 ? "\(Bytes.text(item.bytes)) → \(Bytes.text(made.bytes))\(note)"
-                : [made.output.note, made.output.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                : [made.output.note, FileRow.brief(made.output)].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Ink.secondary)
                 .lineLimit(1)

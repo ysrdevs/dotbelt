@@ -17,6 +17,7 @@ struct BurnSubtitles: FileTool {
     let verb = "Burn In"
     let doing = "Burning in"
     let together = true
+    let inOrder = false
 
     private static let offered = Transcribe.languages()
 
