@@ -141,13 +141,13 @@ final class MenuBarItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         item = made
     }
 
-    /// Nine dots in a square, the corners fainter: drawn in one ink, which the menu bar colours itself.
+    /// Nine dots in a square, the middle row full and the others faint, like the belt of lights in the
+    /// app's icon: drawn in one ink, which the menu bar colours itself.
     private static let picture: NSImage = {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             for row in 0..<3 {
                 for column in 0..<3 {
-                    let corner = row != 1 && column != 1
-                    NSColor.black.withAlphaComponent(corner ? 0.45 : 1).setFill()
+                    NSColor.black.withAlphaComponent(row == 1 ? 1 : 0.38).setFill()
                     NSBezierPath(ovalIn: NSRect(x: 2.5 + Double(column) * 5, y: 2.5 + Double(row) * 5, width: 3.4, height: 3.4)).fill()
                 }
             }
