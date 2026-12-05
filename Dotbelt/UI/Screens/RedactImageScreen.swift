@@ -59,7 +59,7 @@ final class RedactImageModel: ObservableObject {
         let asked = ProcessInfo.processInfo.environment
         if let style = asked["DOTBELT_STYLE"], Redaction.styles.contains(where: { $0.0 == style }) { self.style = style }
         if let amount = asked["DOTBELT_AMOUNT"].flatMap({ Double($0) }) { self.amount = min(max(amount, 10), 100) }
-        if let first = Trial.files.first(where: { $0.isOne(of: [.image]) }) { open(first) }
+        if let first = Trial.files.first(where: { $0.isOne(of: [.image]) }) ?? Trial.files.first { open(first) }
     }
 
     /// Counts work under way, so that a picture of the screen waits for it.
@@ -286,7 +286,8 @@ struct RedactImageScreen: View {
         }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             Dropped.urls(from: providers) { urls in
-                if let first = urls.first(where: { $0.isOne(of: [.image]) }) { model.open(first) }
+                // With nothing open, a file of the wrong kind is opened too, so that it is said not to be a picture.
+                if let first = urls.first(where: { $0.isOne(of: [.image]) }) ?? (model.picture == nil ? urls.first : nil) { model.open(first) }
             }
             return true
         }

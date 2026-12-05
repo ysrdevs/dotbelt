@@ -37,7 +37,7 @@ struct NumberPages: EachFileTool {
         let place = job.place(like: input)
         if pages.isEmpty {
             try FileManager.default.copyItem(at: input, to: place)
-            return Output(source: input, file: place, note: "Only a first page")
+            return Output(source: input, file: place, note: "Only one page, so nothing to number")
         }
         let style = job.settings["style"], top = job.settings["where"] == "top", side = job.settings["side"]
         try PDFLayer.save(input, pages: pages, to: place, for: job) { index, size, context in

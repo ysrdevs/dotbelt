@@ -35,7 +35,7 @@ struct WatermarkPDF: EachFileTool {
         try PDFLayer.save(input, pages: Array(0..<count), to: place, for: job) { _, size, context in
             WatermarkPDF.draw(words, on: size, where: spot, strength: strength, in: context)
         }
-        return Output(source: input, file: place, note: PDFPages.count(count, "page", "pages"))
+        return Output(source: input, file: place, note: PDFPages.count(count, "page", "pages") + " marked")
     }
 
     /// Writes the words over a page of that size. Across, they run from the bottom left corner to the

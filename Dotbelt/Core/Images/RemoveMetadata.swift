@@ -11,8 +11,8 @@ struct RemoveMetadata: EachFileTool {
         group: .images, symbol: "tag.slash", words: ["exif", "gps", "privacy", "strip", "clean", "details", "place"]
     )
     let accepts: [UTType] = [.image]
-    let verb = "Remove"
-    let doing = "Removing"
+    let verb = "Clean"
+    let doing = "Cleaning"
     let options = [
         Option(
             key: "what", label: "Remove", kind: .pick([("all", "Everything"), ("place", "Location")]), start: "all",
@@ -43,10 +43,12 @@ struct RemoveMetadata: EachFileTool {
         let seeThrough = stored[kCGImagePropertyHasAlpha] as? Bool ?? false
         let type = ImageKinds.writable.contains(kind) ? kind : seeThrough ? .png : .jpeg
         let place = job.place(like: input, ImageKinds.ending(type, like: input))
+        // Only where there was a location to take out is it said to have gone.
+        let done = all ? "" : "Location removed"
 
         if kind == .jpeg, CGImageSourceGetCount(source) == 1, RemoveMetadata.copy(source, to: place, all: all),
            RemoveMetadata.isClean(place, all: all) {
-            return Output(source: input, file: place)
+            return Output(source: input, file: place, note: done)
         }
         try? FileManager.default.removeItem(at: place)
         if type == .webP {
@@ -65,7 +67,7 @@ struct RemoveMetadata: EachFileTool {
                 try? FileManager.default.removeItem(at: place)
                 throw error
             }
-            return Output(source: input, file: place)
+            return Output(source: input, file: place, note: done)
         }
         do {
             try RemoveMetadata.saveAgain(source, to: place, as: type, all: all, job)
@@ -74,7 +76,7 @@ struct RemoveMetadata: EachFileTool {
             try? FileManager.default.removeItem(at: place)
             throw error
         }
-        return Output(source: input, file: place, note: type == kind ? "" : "Saved as \(type == .png ? "PNG" : "JPEG")")
+        return Output(source: input, file: place, note: type == kind ? done : "Saved as \(type == .png ? "PNG" : "JPEG")")
     }
 
     // MARK: What counts as a place

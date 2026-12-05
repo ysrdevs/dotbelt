@@ -10,8 +10,8 @@ struct ReplaceAudio: FileTool {
         words: ["soundtrack", "music", "song", "dub", "voiceover", "narration", "background", "swap", "add sound", "mix", "overlay", "loop"]
     )
     let accepts: [UTType] = [.movie, .audio]
-    let verb = "Replace"
-    let doing = "Replacing"
+    let verb = "Combine"
+    let doing = "Combining"
     let together = true
     let inOrder = false
     let least = 2

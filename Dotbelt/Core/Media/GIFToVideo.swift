@@ -10,10 +10,10 @@ struct GIFToVideo: EachFileTool {
         group: .media, symbol: "play.rectangle.fill", words: ["animated", "animation", "mp4", "movie", "convert", "loop", "h264"]
     )
     let accepts: [UTType] = [.gif]
-    let verb = "Make Video"
+    let verb = "Convert"
     /// The video chip takes a few films at once, not dozens.
     let lanes = 3
-    let doing = "Making video"
+    let doing = "Converting"
     let options = [
         Option(
             key: "loops", label: "Play it", kind: .slider(1...10, step: 1, unit: "×"), start: "1",

@@ -20,11 +20,11 @@ struct WatermarkImages: EachFileTool {
         Option(key: "where", label: "Where", kind: .pick([("corner", "Corner"), ("middle", "Middle"), ("tiled", "Tiled")]), start: "corner"),
         Option(
             key: "size", label: "Size", kind: .slider(5...100, step: 5, unit: "%"), start: "30",
-            hint: "How wide the words are, against the width of the picture."
+            hint: "How wide the words are across the picture."
         ),
         Option(
             key: "strength", label: "Strength", kind: .slider(10...100, step: 5, unit: "%"), start: "50",
-            hint: "100% is solid. Lower lets the picture show through."
+            hint: "Lower lets the picture show through."
         ),
     ]
 

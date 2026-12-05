@@ -291,10 +291,11 @@ struct WebPageScreen: View {
                 ControlLabel(text: "Margins")
                 Segmented(choices: [("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")], value: $model.margin)
             }
-            Spacer(minLength: 14)
+            Spacer(minLength: 12)
             readings
-                .padding(.bottom, 14)
-            Text("Uses the internet only to load the page you ask for.")
+                .padding(.bottom, 12)
+            // One line, or the column is taller than the smallest window has room for.
+            Text("Goes online only to load the page.")
                 .font(.system(size: 11))
                 .foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)

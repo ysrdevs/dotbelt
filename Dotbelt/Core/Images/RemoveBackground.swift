@@ -11,10 +11,10 @@ struct RemoveBackground: EachFileTool {
         group: .images, symbol: "person.crop.rectangle", words: ["cutout", "transparent", "subject", "isolate", "erase", "mask", "png"]
     )
     let accepts: [UTType] = [.image]
-    let verb = "Remove"
+    let verb = "Cut Out"
     /// Finding the subject fills memory, and the graphics chip does the work, so a few at once is plenty.
     let lanes = 4
-    let doing = "Removing"
+    let doing = "Cutting out"
     let options = [
         Option(key: "background", label: "Background", kind: .pick([("clear", "Clear"), ("white", "White"), ("black", "Black")]), start: "clear"),
     ]

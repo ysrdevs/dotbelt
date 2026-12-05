@@ -8,8 +8,8 @@ struct VideoToGIF: EachFileTool {
         group: .media, symbol: "photo.stack", words: ["animated", "animation", "loop", "meme", "convert"]
     )
     let accepts: [UTType] = [.movie]
-    let verb = "Make GIF"
-    let doing = "Making GIF"
+    let verb = "Convert"
+    let doing = "Converting"
     let options = [
         Option(
             key: "fps", label: "Frames per second", kind: .pick([("10", "10"), ("15", "15"), ("24", "24")]), start: "15",

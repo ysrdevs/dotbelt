@@ -10,12 +10,12 @@ struct ImagesToGIF: FileTool {
         group: .images, symbol: "play.square.stack", words: ["animated", "animation", "slideshow", "loop", "frames", "flipbook", "photos", "combine"]
     )
     let accepts: [UTType] = [.image]
-    let verb = "Make GIF"
-    let doing = "Making GIF"
+    let verb = "Animate"
+    let doing = "Animating"
     let together = true
     let least = 2
     let options = [
-        Option(key: "seconds", label: "Show each for", kind: .slider(0.1...5, step: 0.1, unit: "s"), start: "0.5"),
+        Option(key: "seconds", label: "Show each for", kind: .slider(0.1...5, step: 0.1, unit: " s"), start: "0.5"),
         Option(
             key: "width", label: "Width",
             kind: .pick([("320", "320 px"), ("480", "480 px"), ("640", "640 px"), ("0", "Original")]), start: "480"

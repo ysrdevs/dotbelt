@@ -27,7 +27,7 @@ struct BurnSubtitles: FileTool {
         Option(key: "box", label: "Dark band behind the words", kind: .toggle, start: "no"),
         Option(
             key: "language", label: "Spoken language", kind: .pick(BurnSubtitles.offered), start: BurnSubtitles.offered[0].0,
-            hint: "Only for a video with no subtitle file: its speech is written out on this Mac, and nothing is sent anywhere."
+            hint: "Only for a video with no subtitle file. Its speech is written out on this Mac."
         ),
     ]
 

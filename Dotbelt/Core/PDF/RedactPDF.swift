@@ -33,7 +33,7 @@ struct RedactPDF: EachFileTool {
     let lanes = 4
     let options = [
         Option(
-            key: "words", label: "Words to remove", kind: .text(prompt: "Words or phrases, with commas between"), start: "",
+            key: "words", label: "Words to remove", kind: .text(prompt: "Words, with commas between"), start: "",
             hint: "Pages with something removed become pictures."
         ),
         Option(key: "emails", label: "Every email address", kind: .toggle, start: "no"),

@@ -22,7 +22,7 @@ struct CropPDF: EachFileTool {
     let doing = "Cropping"
     let options = [
         Option(
-            key: "how", label: "How", kind: .pick([("trim", "Trim"), ("cut", "Cut")]), start: "trim",
+            key: "how", label: "How", kind: .pick([("trim", "Trim edges"), ("cut", "Set amount")]), start: "trim",
             hint: "What is cropped off is only out of sight. It stays in the file."
         ),
         Option(key: "room", label: "Room to leave", kind: .slider(0...36, step: 2, unit: " pt"), start: "10", when: { $0["how"] != "cut" }),

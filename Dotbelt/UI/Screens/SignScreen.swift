@@ -63,7 +63,7 @@ final class SignModel: ObservableObject {
             signature = image
             kept = true
         }
-        if let first = Trial.files.first(where: { $0.isOne(of: [.pdf]) }) { open(first) }
+        if let first = Trial.files.first(where: { $0.isOne(of: [.pdf]) }) ?? Trial.files.first(where: { !$0.isOne(of: [.image]) }) { open(first) }
     }
 
     // MARK: The PDF
@@ -325,6 +325,9 @@ struct SignScreen: View {
                     model.open(pdf)
                 } else if let photo = urls.first(where: { $0.isOne(of: [.image]) }) {
                     model.lift(photo)
+                } else if model.picture == nil, model.phase != .locked, let other = urls.first {
+                    // With nothing open, a file that is neither is opened too, so that it is said not to be a PDF.
+                    model.open(other)
                 }
             }
             return true
@@ -530,7 +533,7 @@ struct SignScreen: View {
                 if case .saved(let file) = model.phase {
                     MainButton(title: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                 } else {
-                    MainButton(title: "Save signed PDF", enabled: model.phase == .ready && !model.placed.isEmpty) { model.save() }
+                    MainButton(title: "Save signed PDF", enabled: model.phase == .ready && !model.placed.isEmpty && model.signature != nil) { model.save() }
                         .keyboardShortcut(.defaultAction)
                 }
             }

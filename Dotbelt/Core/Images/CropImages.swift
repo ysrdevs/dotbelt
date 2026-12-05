@@ -61,7 +61,7 @@ struct CropImages: EachFileTool {
                 frame.origin.x = min(max((point.x - frame.width / 2).rounded(), 0), CGFloat(width - new.width))
                 frame.origin.y = min(max((point.y - frame.height / 2).rounded(), 0), CGFloat(height - new.height))
             } else {
-                remark = " · nothing stood out, so the middle was kept"
+                remark = " · nothing stood out, middle kept"
             }
         }
         return try cut(opened, to: frame, input, job, remark)

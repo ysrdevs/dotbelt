@@ -8,10 +8,10 @@ struct ChangeSpeed: EachFileTool {
         group: .media, symbol: "forward", words: ["fast", "slow", "slow motion", "timelapse", "speed up", "slow down", "2x"]
     )
     let accepts: [UTType] = [.movie]
-    let verb = "Change Speed"
+    let verb = "Change"
     /// The video chip takes a few films at once, not dozens.
     let lanes = 3
-    let doing = "Changing speed"
+    let doing = "Changing"
     let options = [
         Option(
             key: "speed", label: "Speed",

@@ -18,10 +18,8 @@ struct ResizeImages: EachFileTool {
         Option(key: "side", label: "Longest side", kind: .text(prompt: "pixels"), start: "1920", when: { $0["by"] == "side" }),
         Option(key: "width", label: "Width", kind: .text(prompt: "pixels"), start: "1920", when: { $0["by"] == "exact" }),
         Option(key: "height", label: "Height", kind: .text(prompt: "pixels"), start: "1080", when: { $0["by"] == "exact" }),
-        Option(
-            key: "stretch", label: "Stretch to fill", kind: .toggle, start: "no",
-            hint: "When off, the picture keeps its shape and fits inside the width and height.", when: { $0["by"] == "exact" }
-        ),
+        // No hint under this one: with it the Exact choices do not fit the smallest window.
+        Option(key: "stretch", label: "Stretch to fill", kind: .toggle, start: "no", when: { $0["by"] == "exact" }),
         Option(key: "larger", label: "Allow enlarging", kind: .toggle, start: "no"),
     ]
 

@@ -13,8 +13,8 @@ struct MakeIcons: EachFileTool {
         words: ["icns", "ico", "favicon", "iconset", "app icon", "apple touch", "logo", "xcode", "website"]
     )
     let accepts: [UTType] = [.image]
-    let verb = "Make"
-    let doing = "Making"
+    let verb = "Convert"
+    let doing = "Converting"
     let options = [
         Option(key: "for", label: "For", kind: .pick([("mac", "Mac"), ("web", "Web"), ("iphone", "iPhone")]), start: "mac"),
         Option(

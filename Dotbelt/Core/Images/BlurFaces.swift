@@ -12,8 +12,8 @@ struct BlurFaces: EachFileTool {
         words: ["privacy", "anonymous", "pixelate", "censor", "hide", "people", "redact", "mosaic", "identity"]
     )
     let accepts: [UTType] = [.image]
-    let verb = "Hide"
-    let doing = "Hiding"
+    let verb = "Blur"
+    let doing = "Blurring"
     /// Faces are found by Vision, which the whole Mac shares, so a few pictures at once is plenty.
     let lanes = 4
     let options = [

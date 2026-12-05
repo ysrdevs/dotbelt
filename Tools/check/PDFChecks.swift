@@ -1103,7 +1103,7 @@ private func checkNumberPages() {
     let skipped = go(NumberPages(), [five], ["skip": "yes"])
     check(skipped.first?.note == "4 pages numbered" && words(skipped.first?.file) == ["Page 1"] + (2...5).map { "Page \($0)\n\($0)" } && (shown(skipped.first?.file)?.distance(to: shown(five)) ?? 255) == 0, "\"Not on the first page\" leaves the first page exactly as it was and calls the second page 2")
     let lone = go(NumberPages(), [single], ["skip": "yes"])
-    check(lone.first?.note == "Only a first page" && lone.first?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: single)), "a PDF of one page whose first page is skipped is copied as it is")
+    check(lone.first?.note == "Only one page, so nothing to number" && lone.first?.file.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: single)), "a PDF of one page whose first page is skipped is copied as it is")
 
     // Turned and cropped pages, links, a form field and an outline.
     let odd = go(NumberPages(), [hand], ["side": "right"]).first?.file
@@ -1140,7 +1140,7 @@ private func checkWatermarkPDF() {
 
     let across = go(WatermarkPDF(), [three], ["text": "Confidential"])
     let spread = reach(across.first?.file, of: three, page: 2)
-    check(across.first?.note == "3 pages" && words(across.first?.file) == (1...3).map { "Page \($0)\nConfidential" }, "Watermark PDF writes the words on every page, and the page's own words are still words")
+    check(across.first?.note == "3 pages marked" && words(across.first?.file) == (1...3).map { "Page \($0)\nConfidential" }, "Watermark PDF writes the words on every page, and the page's own words are still words")
     check(spread.across > 0.6 && spread.down > 0.6 && abs((spread.top + spread.bottom) / 2 - 0.5) < 0.03, "Across, they run from corner to corner: \(Int(spread.across * 100))% of the width and \(Int(spread.down * 100))% of the height")
     // Its rising line: light grey along the diagonal, white paper off it.
     let sheet = shown(across.first?.file, page: 2)

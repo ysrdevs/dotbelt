@@ -48,8 +48,8 @@ struct ColorScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     HStack(spacing: 10) {
                         Field(prompt: "Or type a hex, like #4C8FE8", text: $typed, mono: true)
-                            .onSubmit { enter() }
-                            .onChange(of: typed) { _, _ in enter() }
+                            .onSubmit { enter(done: true) }
+                            .onChange(of: typed) { _, _ in enter(done: false) }
                         MainButton(title: "Pick from screen") { model.pick() }
                             .keyboardShortcut(.defaultAction)
                     }
@@ -104,8 +104,16 @@ struct ColorScreen: View {
         return UInt32(shade.hex.dropFirst(), radix: 16) ?? color
     }
 
-    private func enter() {
-        if let shade = Shade(hex: typed), shade != model.shade { model.take(shade) }
+    /// Shows what has been typed. Three digits are a colour too, and every six-digit one passes through
+    /// three on the way, so a short one is kept among those picked before only when Return is pressed.
+    private func enter(done: Bool) {
+        guard let shade = Shade(hex: typed) else { return }
+        let whole = typed.filter(\.isHexDigit).count == 6
+        if done || whole {
+            if model.recent.first != shade.hex || shade != model.shade { model.take(shade) }
+        } else if shade != model.shade {
+            model.take(shade, remember: false)
+        }
     }
 }
 

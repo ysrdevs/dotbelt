@@ -40,7 +40,7 @@ final class PagesModel: ObservableObject {
     private let drawing = DispatchQueue(label: "pages.drawing", qos: .userInitiated)
 
     init() {
-        if let first = Trial.files.first(where: { $0.isOne(of: [.pdf]) }) { open(first) }
+        if let first = Trial.files.first(where: { $0.isOne(of: [.pdf]) }) ?? Trial.files.first { open(first) }
     }
 
     func open(_ url: URL) {
@@ -257,7 +257,9 @@ struct PagesScreen: View {
         }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             Dropped.urls(from: providers) { urls in
-                if let first = urls.first(where: { $0.isOne(of: [.pdf]) }) { model.open(first) }
+                // With nothing open, a file of the wrong kind is opened too, so that it is said not to be a PDF.
+                let free = model.leaves.isEmpty && model.phase != .locked
+                if let first = urls.first(where: { $0.isOne(of: [.pdf]) }) ?? (free ? urls.first : nil) { model.open(first) }
             }
             return true
         }
@@ -399,7 +401,11 @@ private struct PageTile: View {
         }
         .opacity(model.dragging == leaf.id ? 0.35 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onHover { hovering = $0 }
+        .onHover {
+            hovering = $0
+            // A page let go of between two others is dropped on none of them, and would stay faded.
+            if $0, model.dragging != nil, NSEvent.pressedMouseButtons == 0 { model.dragging = nil }
+        }
         .animation(.easeOut(duration: 0.14), value: hovering)
         .onDrag {
             model.dragging = leaf.id
