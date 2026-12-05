@@ -14,7 +14,7 @@ func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
 }
 
-/// Nine lights on a dark tile: one for each shelf of tools, and two to grow into.
+/// A belt of seven lights across a field of unlit dots, on a dark tile: one light for each shelf of tools.
 func icon(_ pixels: Int) -> CGImage {
     let side = CGFloat(pixels), unit = side / 1024
     func canvas() -> CGContext {
@@ -23,11 +23,12 @@ func icon(_ pixels: Int) -> CGImage {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
     }
-    let lights: [UInt32] = ToolGroup.allCases.map(\.color) + [0xE5534B, 0xE8E9EE]
-    let order = [0, 1, 3, 5, 6, 4, 2, 7, 8]
-    let pitch = 222 * unit, dot = 150 * unit
-    func place(_ index: Int) -> CGRect {
-        let x = side / 2 + CGFloat(index % 3 - 1) * pitch, y = side / 2 - CGFloat(index / 3 - 1) * pitch
+    let lights: [UInt32] = ToolGroup.allCases.map(\.color)
+    let columns = 7, rows = 7, belt = 3
+    let pitch = 106 * unit, dot = 66 * unit
+    func place(_ column: Int, _ row: Int) -> CGRect {
+        let x = side / 2 + (CGFloat(column) - CGFloat(columns - 1) / 2) * pitch
+        let y = side / 2 - (CGFloat(row) - CGFloat(rows - 1) / 2) * pitch
         return CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot)
     }
 
@@ -50,22 +51,24 @@ func icon(_ pixels: Int) -> CGImage {
         start: CGPoint(x: 0, y: tile.maxY), end: CGPoint(x: 0, y: tile.minY), options: []
     )
 
-    // The glow: the lights as soft squares, blurred.
+    // The glow: the lit row as soft squares, blurred.
     let soft = canvas()
-    for index in 0..<9 {
-        soft.setFillColor(color(lights[order[index]], 0.58))
-        soft.fill(place(index).insetBy(dx: -22 * unit, dy: -22 * unit))
+    for column in 0..<columns {
+        soft.setFillColor(color(lights[column], 0.8))
+        soft.fill(place(column, belt).insetBy(dx: -24 * unit, dy: -24 * unit))
     }
     if let squares = soft.makeImage() {
-        let blurred = CIImage(cgImage: squares).applyingGaussianBlur(sigma: Double(46 * unit))
+        let blurred = CIImage(cgImage: squares).applyingGaussianBlur(sigma: Double(44 * unit))
             .cropped(to: CGRect(x: 0, y: 0, width: pixels, height: pixels))
         if let glow = CIContext().createCGImage(blurred, from: blurred.extent, format: .RGBA8, colorSpace: space) {
             picture.draw(glow, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
         }
     }
-    for index in 0..<9 {
-        picture.setFillColor(color(lights[order[index]]))
-        picture.fillEllipse(in: place(index))
+    for row in 0..<rows {
+        for column in 0..<columns {
+            picture.setFillColor(row == belt ? color(lights[column]) : color(0xFFFFFF, 0.1))
+            picture.fillEllipse(in: row == belt ? place(column, row).insetBy(dx: -11 * unit, dy: -11 * unit) : place(column, row))
+        }
     }
     picture.restoreGState()
 
