@@ -13,6 +13,7 @@ struct CompressPDF: EachFileTool {
     )
     let accepts: [UTType] = [.pdf]
     let verb = "Compress"
+    let aboutSize = true
     let doing = "Compressing"
     let options = [
         Option(

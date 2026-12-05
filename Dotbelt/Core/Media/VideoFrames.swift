@@ -12,6 +12,7 @@ struct VideoFrames: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Grab"
+    let link = "from"
     /// The video chip takes a few films at once, not dozens.
     let lanes = 3
     let doing = "Grabbing"

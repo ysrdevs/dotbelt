@@ -43,6 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.contentMinSize = NSSize(width: 900, height: 640)
         let host = NSHostingView(rootView: Root(state: state))
         host.sizingOptions = []
+        // The page runs under the title bar and to every edge; no room is kept back for it.
+        host.safeAreaRegions = []
         window.contentView = host
         window.center()
         window.delegate = self

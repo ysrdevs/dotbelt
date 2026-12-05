@@ -155,8 +155,10 @@ struct OptionsView: View {
         }
     }
 
-    /// A slider's value as text: whole numbers without a decimal point.
+    /// A slider's value as text, with as many decimal places as its step has: 3, 0.5 or 0.25.
     static func number(_ value: Double, step: Double) -> String {
-        step >= 1 ? String(Int(value.rounded())) : String(format: "%.2f", value)
+        if step >= 1 { return String(Int(value.rounded())) }
+        let tenths = (step * 10).rounded()
+        return String(format: abs(step * 10 - tenths) < 0.0001 ? "%.1f" : "%.2f", value)
     }
 }

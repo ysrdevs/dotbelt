@@ -11,6 +11,7 @@ struct ResizeImages: EachFileTool {
     )
     let accepts: [UTType] = [.image]
     let verb = "Resize"
+    let aboutSize = true
     let doing = "Resizing"
     let options = [
         Option(key: "by", label: "Resize by", kind: .pick([("percent", "Percent"), ("side", "Side"), ("exact", "Exact")]), start: "percent"),

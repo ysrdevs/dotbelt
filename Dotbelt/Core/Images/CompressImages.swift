@@ -10,6 +10,7 @@ struct CompressImages: EachFileTool {
     )
     let accepts: [UTType] = [.image]
     let verb = "Compress"
+    let aboutSize = true
     let doing = "Compressing"
     let options = [
         Option(key: "quality", label: "Quality", kind: .pick([("high", "High"), ("balanced", "Balanced"), ("small", "Small")]), start: "balanced"),

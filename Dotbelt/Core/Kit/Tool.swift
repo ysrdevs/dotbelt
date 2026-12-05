@@ -333,6 +333,13 @@ protocol FileTool: Tool {
     var verb: String { get }
     /// The word shown while it works, such as "Compressing".
     var doing: String { get }
+    /// A word between the verb and the count on the button, for a tool that takes something out of its
+    /// files instead of changing them: "from" gives "Extract from 4 videos".
+    var link: String { get }
+    /// True when making files smaller is what the tool is for, so the page says how much was saved.
+    var aboutSize: Bool { get }
+    /// False for a tool that only reads its files and writes nothing.
+    var saves: Bool { get }
     /// True when all the files make one result, in the order given.
     var together: Bool { get }
     /// The fewest files it needs.
@@ -346,6 +353,9 @@ extension FileTool {
     var takesFolders: Bool { false }
     var options: [Option] { [] }
     var doing: String { "Working" }
+    var link: String { "" }
+    var aboutSize: Bool { false }
+    var saves: Bool { true }
     var together: Bool { false }
     var least: Int { 1 }
     var inOrder: Bool { together }

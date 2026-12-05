@@ -14,6 +14,7 @@ struct MediaInfo: EachFileTool {
     )
     let accepts: [UTType] = [.movie, .audio]
     let verb = "Read"
+    let saves = false
     let doing = "Reading"
     let options = [
         Option(

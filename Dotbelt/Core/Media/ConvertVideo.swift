@@ -10,6 +10,7 @@ struct ConvertVideo: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Convert"
+    let aboutSize = true
     /// The video chip takes a few films at once, not dozens.
     let lanes = 3
     let doing = "Converting"

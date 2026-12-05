@@ -11,6 +11,7 @@ struct Checksum: EachFileTool {
     )
     let accepts: [UTType] = [.data]
     let verb = "Calculate"
+    let saves = false
     let doing = "Calculating"
     let options = [
         Option(

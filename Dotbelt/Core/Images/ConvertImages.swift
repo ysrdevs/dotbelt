@@ -10,6 +10,7 @@ struct ConvertImages: EachFileTool {
     )
     let accepts: [UTType] = [.image]
     let verb = "Convert"
+    let aboutSize = true
     let doing = "Converting"
     let options: [Option]
 

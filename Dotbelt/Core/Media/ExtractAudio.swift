@@ -9,6 +9,7 @@ struct ExtractAudio: EachFileTool {
     )
     let accepts: [UTType] = [.movie]
     let verb = "Extract"
+    let link = "from"
     /// Mostly reading and writing the disk.
     let lanes = 4
     let doing = "Extracting"

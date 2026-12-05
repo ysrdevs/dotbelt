@@ -23,8 +23,16 @@ struct FileToolView: View {
                 if !tool.options.isEmpty {
                     VStack(alignment: .leading, spacing: 16) {
                         Heading(text: "Options")
-                        OptionsView(options: tool.options, settings: $session.settings, tint: Color(hex: color))
-                        Spacer(minLength: 0)
+                        // More options than a small window has room for can be scrolled to.
+                        ScrollView {
+                            OptionsView(options: tool.options, settings: $session.settings, tint: Color(hex: color))
+                                .padding(.horizontal, 18)
+                                .padding(.bottom, 18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .padding(.horizontal, -18)
+                        .padding(.bottom, -18)
                     }
                     .padding(18)
                     .frame(width: 284)
@@ -76,7 +84,7 @@ struct FileToolView: View {
                         FileRow(
                             item: item, made: session.result(for: item), working: session.isBusy(item), color: color,
                             idle: session.phase == .idle,
-                            ordered: tool.inOrder, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
+                            ordered: tool.inOrder, sized: tool.aboutSize, remove: { session.remove(item) }, move: { session.move(item, by: $0) }
                         )
                     }
                 }
@@ -102,17 +110,19 @@ struct FileToolView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Button { chooseFolder() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder")
-                    Text("Saves to \(folder)")
+            if tool.saves {
+                Button { chooseFolder() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder")
+                        Text("Saves to \(folder)")
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.secondary)
+                    .contentShape(Rectangle())
                 }
-                .font(.system(size: 12))
-                .foregroundStyle(Ink.secondary)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Choose where new files go")
             }
-            .buttonStyle(.plain)
-            .help("Choose where new files go")
             if let problem = session.problem {
                 Text(problem)
                     .font(.system(size: 12, weight: .medium))
@@ -134,9 +144,14 @@ struct FileToolView: View {
             case .working:
                 QuietButton(title: "Stop") { session.stop() }
             case .finished:
-                QuietButton(title: "Start over") { session.reset() }
-                MainButton(title: "Show in Finder") { reveal() }
-                    .keyboardShortcut(.defaultAction)
+                if tool.saves {
+                    QuietButton(title: "Start over") { session.reset() }
+                    MainButton(title: "Show in Finder") { reveal() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    MainButton(title: "Start over") { session.reset() }
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .frame(height: 40)
@@ -146,7 +161,7 @@ struct FileToolView: View {
         let count = session.items.count
         if count == 0 { return tool.verb }
         if count < tool.least { return "Add \(tool.least - count) more" }
-        return "\(tool.verb) \(count) \(Noun.of(tool, count: count))"
+        return "\(tool.verb) \(tool.link.isEmpty ? "" : tool.link + " ")\(count) \(Noun.of(tool, count: count))"
     }
 
     private func choose() {
@@ -208,6 +223,8 @@ struct FileRow: View {
     let color: UInt32
     let idle: Bool
     let ordered: Bool
+    /// True when the tool is for making files smaller, so a saving is shown as a number.
+    var sized = false
     let remove: () -> Void
     let move: (Int) -> Void
     @State private var hovering = false
@@ -225,7 +242,7 @@ struct FileRow: View {
             }
             Spacer(minLength: 8)
             if let made {
-                Change(before: item.bytes, made: made, color: color)
+                Change(before: item.bytes, made: made, color: color, sized: sized)
                     .transition(.opacity)
             } else if working {
                 WorkingDots(color: color)
@@ -321,6 +338,12 @@ struct Change: View {
     let before: Int64
     let made: FileSession.Made
     let color: UInt32
+    var sized = true
+
+    private var share: Int {
+        guard sized, before > 0, made.bytes > 0, made.bytes < before, made.output.file?.isFolder == false else { return 0 }
+        return Int((Double(before - made.bytes) / Double(before) * 100).rounded())
+    }
 
     var body: some View {
         if made.output.failed {
@@ -333,10 +356,10 @@ struct Change: View {
                 NSPasteboard.general.setString(text, forType: .string)
             }
             .help("Copy")
-        } else if before > 0, made.bytes > 0, made.bytes < before, made.output.file?.isFolder == false {
-            // Only a saving is worth a number; a file that grew or stayed the same gets a tick.
-            let share = Int((Double(before - made.bytes) / Double(before) * 100).rounded())
-            Text(share == 0 ? "−<1%" : "−\(share)%")
+        } else if share > 0 {
+            // Only a saving is worth a number, and only where saving is the point; a file that grew
+            // or stayed much the same gets a tick.
+            Text("−\(share)%")
                 .font(.system(size: 12, weight: .bold).monospacedDigit())
                 .foregroundStyle(Color(hex: color))
         } else {

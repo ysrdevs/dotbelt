@@ -9,6 +9,7 @@ struct ConvertAudio: EachFileTool {
     )
     let accepts: [UTType] = [.audio]
     let verb = "Convert"
+    let aboutSize = true
     let doing = "Converting"
 
     /// Whether this Mac has what it takes to write FLAC. Asked of the system, not assumed.

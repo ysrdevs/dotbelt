@@ -10,6 +10,7 @@ struct ExtractPages: EachFileTool {
     )
     let accepts: [UTType] = [.pdf]
     let verb = "Extract"
+    let link = "from"
     let doing = "Extracting"
     let options = [
         Option(

@@ -110,6 +110,7 @@ struct Segmented: View {
                         .foregroundStyle(picked ? Ink.primary : Ink.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 5)
                         .frame(maxWidth: .infinity)
                         .frame(height: 28)
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(picked ? Color.white.opacity(0.14) : .clear))

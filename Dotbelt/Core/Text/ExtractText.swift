@@ -13,6 +13,7 @@ struct ExtractText: EachFileTool {
     )
     let accepts: [UTType] = [.image, .pdf]
     let verb = "Extract"
+    let link = "from"
     let doing = "Reading"
 
     func make(_ input: URL, _ job: Job) throws -> Output {

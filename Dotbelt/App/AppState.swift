@@ -181,6 +181,7 @@ enum Noun {
         let kinds = tool.accepts
         func all(_ kind: UTType) -> Bool { !kinds.isEmpty && kinds.allSatisfy { $0.conforms(to: kind) } }
         let one = count == 1
+        if all(.gif) { return one ? "GIF" : "GIFs" }
         if all(.image) { return one ? "image" : "images" }
         if all(.pdf) { return one ? "PDF" : "PDFs" }
         if all(.movie) { return one ? "video" : "videos" }
@@ -436,9 +437,10 @@ final class FileSession: ObservableObject {
             if failed > 0 { return "\(good) done · \(failed) failed" }
             let after = made.reduce(Int64(0)) { $0 + $1.bytes }
             let before = items.filter { result(for: $0) != nil }.reduce(Int64(0)) { $0 + $1.bytes }
-            if before > 0, after > 0, after < before, joined.isEmpty {
+            // How much was saved is said only where saving is what the tool is for.
+            if tool.aboutSize, before > 0, after > 0, after < before, joined.isEmpty {
                 let share = Int((Double(before - after) / Double(before) * 100).rounded())
-                return "Saved \(Bytes.text(before - after)) · \(share)% smaller"
+                if share > 0 { return "Saved \(Bytes.text(before - after)) · \(share)% smaller" }
             }
             return after > 0 ? "Done · \(Bytes.text(after))" : "Done"
         }
