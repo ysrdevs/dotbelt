@@ -15,6 +15,8 @@ struct LockFolder: FileTool {
     let verb = "Lock"
     let doing = "Locking"
     let together = true
+    // What is locked away is not joined end to end, so the order it is listed in is nothing to choose.
+    let inOrder = false
     let options = [
         Option(
             key: "password", label: "Password", kind: .secret(prompt: "The password that will open it"), start: "",

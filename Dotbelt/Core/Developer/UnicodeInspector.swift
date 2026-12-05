@@ -419,10 +419,12 @@ struct UnicodeInspector: TextTool {
     /// What is drawn for a character in its own column. What cannot be seen and should not be there
     /// is left out, a mark with no letter sits on a dotted ring, and where there is nothing to draw
     /// there is a space. Nothing that could turn the line round or break it is ever written here.
+    /// A skin tone alone sits on the ring too: it would otherwise join the space before it, be drawn
+    /// out of its column and push the name along.
     private static func glyph(_ parts: [Part]) -> String {
         let kept = parts.filter { $0.flag != .hidden || isMark($0.scalar) }.map(\.scalar)
         guard let first = kept.first, draws(first) else { return " " }
-        return (isMark(first) ? "\u{25CC}" : "") + String(String.UnicodeScalarView(kept))
+        return (isMark(first) || first.properties.isEmojiModifier ? "\u{25CC}" : "") + String(String.UnicodeScalarView(kept))
     }
 
     private static func code(_ scalar: Unicode.Scalar) -> String { "U+" + hex(scalar.value, 4) }

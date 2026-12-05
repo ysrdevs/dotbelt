@@ -12,7 +12,7 @@ struct YAMLJSON: TextTool {
     let slots = [TextSlot(key: "text", label: "YAML or JSON", prompt: "Paste YAML or JSON here")]
     let options = [
         Option(
-            key: "turn", label: "Turn", kind: .pick([("json", "To JSON"), ("yaml", "To YAML")]), start: "json",
+            key: "turn", label: "Convert", kind: .pick([("json", "To JSON"), ("yaml", "To YAML")]), start: "json",
             hint: "Read by the rules of YAML 1.2: only true and false are true and false, so yes, no, on and off stay words."
         ),
     ]
@@ -36,15 +36,27 @@ struct YAMLJSON: TextTool {
             let written = value.tidy(indent: "  ", depth: 0)
             return TextResult(text: written, status: (documents.count > 1 ? "\(documents.count) DOCUMENTS" : "JSON") + " · \(lines(written))")
         } catch let mistake as JSONMistake {
+            // YAML pasted the wrong way round is said plainly, not as JSON with a mistake at its first letter.
+            if let first = text.first(where: { !$0.isWhitespace }), first != "{", first != "[", YAMLJSON.holdsYAML(text) {
+                return TextResult(text: "This looks like YAML already. Choose To JSON to turn it into JSON.", status: "NOT JSON", failed: true)
+            }
             return TextResult(
-                text: "\(mistake.what) at line \(mistake.line), column \(mistake.column).",
+                text: mistake.sentence,
                 status: "MISTAKE AT LINE \(mistake.line)", failed: true
             )
         } catch let mistake as Mistake {
-            return TextResult(text: "\(mistake.what), at line \(mistake.line).", status: "MISTAKE AT LINE \(mistake.line)", failed: true)
+            return TextResult(text: "Line \(mistake.line): \(mistake.what).", status: "MISTAKE AT LINE \(mistake.line)", failed: true)
         } catch {
             return TextResult(text: error.localizedDescription, status: "CANNOT BE YAML", failed: true)
         }
+    }
+
+    /// Whether this reads as YAML with a map or a list in it, which is what YAML is nearly always for.
+    private static func holdsYAML(_ text: String) -> Bool {
+        var reader = Reader(text)
+        guard let documents = try? reader.stream(), let first = documents.first else { return false }
+        if case .plain = first { return documents.count > 1 }
+        return true
     }
 
     /// Something wrong in YAML, and the line it is on.

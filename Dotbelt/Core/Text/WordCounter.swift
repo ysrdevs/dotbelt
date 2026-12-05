@@ -23,7 +23,7 @@ struct WordCounter: TextTool {
         var rows: [(String, String)] = [
             ("Words", Prose.grouped(tally.words)),
             ("Characters", Prose.grouped(tally.characters)),
-            ("Characters without spaces", Prose.grouped(tally.inked)),
+            ("Without spaces", Prose.grouped(tally.inked)),
             ("Sentences", Prose.grouped(tally.sentences)),
             ("Paragraphs", Prose.grouped(tally.paragraphs)),
             ("Lines", Prose.grouped(tally.lines)),

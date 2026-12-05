@@ -143,7 +143,7 @@ func checkText() {
             lines.contains { $0.hasPrefix(label + " ") && $0.hasSuffix(" " + value) }
         }
         check(counted.status == "19 WORDS" && row("Words", "19"), "Word Counter counts 19 words, taking 3.14, 1,000 and Don't as one each")
-        check(row("Characters", "94") && row("Characters without spaces", "75"), "it counts 94 characters, 75 without spaces and line breaks")
+        check(row("Characters", "94") && row("Without spaces", "75"), "it counts 94 characters, 75 without spaces and line breaks")
         check(row("Sentences", "4") && row("Paragraphs", "2") && row("Lines", "3"), "it counts 4 sentences, 2 paragraphs and 3 lines")
         check(row("Reading time", "5 sec") && row("Speaking time", "8 sec"), "reading at 230 and speaking at 150 words a minute")
         check(Set(rows.filter { !$0.isEmpty && $0 != "Most used words" }.map(\.count)).count == 1, "the table is lined up")

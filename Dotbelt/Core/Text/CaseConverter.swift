@@ -4,7 +4,7 @@ import Foundation
 /// of the ways programmers join words into a name. The programmer ones make one name from each line.
 struct CaseConverter: TextTool {
     let info = ToolInfo(
-        id: "case-converter", name: "Case Converter", summary: "Switch text between capitals, Title Case, camelCase and more.",
+        id: "case-converter", name: "Case Converter", summary: "Switch between capitals, Title Case, camelCase and more.",
         group: .text, symbol: "textformat",
         words: ["uppercase", "lowercase", "capitals", "capitalize", "snake", "kebab", "camel", "pascal", "constant"]
     )

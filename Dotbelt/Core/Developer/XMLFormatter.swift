@@ -13,7 +13,7 @@ struct XMLFormatter: TextTool {
     )
     let slots = [TextSlot(key: "text", label: "XML", prompt: "Paste XML here")]
     let options = [
-        Option(key: "do", label: "Do", kind: .pick([("tidy", "Tidy"), ("shrink", "Shrink")]), start: "tidy"),
+        Option(key: "do", label: "Shape", kind: .pick([("tidy", "Tidy"), ("shrink", "Shrink")]), start: "tidy"),
         Option(
             key: "indent", label: "Indent", kind: .pick([("2", "2"), ("4", "4"), ("tab", "Tab")]), start: "2",
             when: { $0["do"] != "shrink" }
@@ -31,7 +31,7 @@ struct XMLFormatter: TextTool {
             return TextResult(text: written, status: "VALID · \(lines) \(lines == 1 ? "LINE" : "LINES")")
         } catch let mistake as JSONMistake {
             return TextResult(
-                text: "\(mistake.what) at line \(mistake.line), column \(mistake.column).",
+                text: mistake.sentence,
                 status: "MISTAKE AT LINE \(mistake.line)", failed: true
             )
         } catch {

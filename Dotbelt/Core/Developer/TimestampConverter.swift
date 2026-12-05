@@ -7,10 +7,12 @@ struct TimestampConverter: TextTool {
         id: "timestamp-converter", name: "Timestamp Converter", summary: "Turn Unix times into dates, and dates into Unix times.",
         group: .developer, symbol: "clock", words: ["unix", "epoch", "date", "time", "iso 8601", "utc", "milliseconds", "seconds"]
     )
-    let slots = [TextSlot(key: "time", label: "Time", prompt: "A Unix time or a date. Empty means now.", tall: false)]
+    let slots = [TextSlot(key: "time", label: "Time", prompt: "A Unix time or a date", tall: false)]
     let options = [
         Option(key: "first", label: "Show first", kind: .pick([("local", "Local"), ("utc", "UTC")]), start: "local"),
     ]
+    // Rows that line up and are never broken: the date and the time of day each have a line.
+    let table = true
 
     func run(_ input: [String: String], _ settings: Settings) -> TextResult {
         run(input, settings, now: Date(), zone: .current)
@@ -28,10 +30,17 @@ struct TimestampConverter: TextTool {
         let seconds = TimestampConverter.floored(moment.millis, by: 1000), part = moment.millis - seconds * 1000
         let date = Date(timeIntervalSince1970: Double(seconds))
         let away = TimestampConverter.away(from: now, to: Date(timeIntervalSince1970: Double(moment.millis) / 1000))
-        let local = ("Local time", TimestampConverter.written(date, "EEEE d MMMM yyyy, HH:mm:ss", in: zone) + " " + TimestampConverter.offset(of: zone, at: date))
-        let utc = ("UTC", TimestampConverter.written(date, "EEEE d MMMM yyyy, HH:mm:ss", in: TimestampConverter.utc))
+        // The day on one line and the time of day under it, short enough to be whole in the narrowest pane.
+        let local = [
+            ("Local time", TimestampConverter.written(date, "EEE d MMMM yyyy", in: zone)),
+            ("", TimestampConverter.written(date, "HH:mm:ss", in: zone) + " " + TimestampConverter.offset(of: zone, at: date)),
+        ]
+        let utc = [
+            ("UTC", TimestampConverter.written(date, "EEE d MMMM yyyy", in: TimestampConverter.utc)),
+            ("", TimestampConverter.written(date, "HH:mm:ss", in: TimestampConverter.utc)),
+        ]
         let iso = TimestampConverter.written(date, "yyyy-MM-dd'T'HH:mm:ss", in: TimestampConverter.utc) + (part == 0 ? "" : String(format: ".%03d", Int(part))) + "Z"
-        let rows = (settings["first"] == "utc" ? [utc, local] : [local, utc]) + [
+        let rows = (settings["first"] == "utc" ? utc + local : local + utc) + [
             ("Unix seconds", String(seconds)), ("Milliseconds", String(moment.millis)), ("ISO 8601", iso),
             ("From now", away), ("Read as", moment.how),
         ]

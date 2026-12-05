@@ -212,13 +212,13 @@ struct DiskSpeedScreen: View {
                 .opacity(model.isRunning ? 0.5 : 1)
                 .padding(.horizontal, 22)
                 .padding(.top, 20)
-                Spacer(minLength: 14)
+                Spacer(minLength: 0)
                 HStack(spacing: 14) {
                     DiskGauge(title: "Write", speed: model.write, bars: model.writes, top: top, color: color)
                     DiskGauge(title: "Read", speed: model.read, bars: model.reads, top: top, color: color)
                 }
                 .padding(.horizontal, 22)
-                Spacer(minLength: 14)
+                Spacer(minLength: 0)
                 if model.isRunning {
                     QuietButton(title: "Stop") { model.stop() }
                 } else {

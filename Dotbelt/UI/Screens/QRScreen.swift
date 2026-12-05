@@ -100,6 +100,8 @@ struct QRScreen: View {
                         Spacer(minLength: 0)
                         HStack(spacing: 10) {
                             QuietButton(title: copied ? "Copied" : "Copy") { copy(message) }
+                                // With nothing to copy it is dimmed, as Save is beside it.
+                                .opacity(code == nil ? 0.5 : 1)
                             MainButton(title: "Save…", enabled: code != nil) { save(message) }
                                 .keyboardShortcut(.defaultAction)
                         }

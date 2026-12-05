@@ -67,17 +67,18 @@ struct JWTDecoder: TextTool {
             let date = Date(timeIntervalSince1970: Double(moment.millis) / 1000)
             if kind.claim == "exp", date <= now { expired = true }
             let away = TimestampConverter.away(from: now, to: date)
+            // Three short lines to a date, so that none is broken in a narrow pane: how far off it
+            // is, then the date in UTC and in local time.
+            let margin = String(repeating: " ", count: 12)
             rows.append(
-                kind.label + String(repeating: " ", count: 12 - kind.label.count)
-                    + TimestampConverter.written(date, "yyyy-MM-dd HH:mm:ss", in: TimestampConverter.utc) + "  "
-                    + TimestampConverter.written(date, "yyyy-MM-dd HH:mm:ss", in: zone) + " "
+                kind.label + margin.dropFirst(kind.label.count) + (date <= now ? kind.past : kind.future) + " " + away + "\n"
+                    + margin + TimestampConverter.written(date, "yyyy-MM-dd HH:mm:ss", in: TimestampConverter.utc) + " UTC\n"
                     // Each date carries its own distance from UTC: summer and winter differ.
-                    + TimestampConverter.offset(of: zone, at: date) + "  "
-                    + (date <= now ? kind.past : kind.future) + " " + away
+                    + margin + TimestampConverter.written(date, "yyyy-MM-dd HH:mm:ss", in: zone) + " " + TimestampConverter.offset(of: zone, at: date)
             )
         }
         if !rows.isEmpty {
-            heading("Dates       UTC                  Local")
+            heading("Dates")
             written += "\n" + rows.joined(separator: "\n")
         }
 

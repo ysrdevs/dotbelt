@@ -12,7 +12,7 @@ struct PlistJSON: TextTool {
     let slots = [TextSlot(key: "text", label: "Plist or JSON", prompt: "Paste an XML property list or JSON here")]
     let options = [
         Option(
-            key: "turn", label: "Turn", kind: .pick([("json", "To JSON"), ("plist", "To Plist")]), start: "json",
+            key: "turn", label: "Convert", kind: .pick([("json", "To JSON"), ("plist", "To Plist")]), start: "json",
             hint: "Going to JSON, dates and data become text. They stay text on the way back."
         ),
     ]
@@ -53,11 +53,11 @@ struct PlistJSON: TextTool {
             return TextResult(text: written, status: status)
         } catch let mistake as JSONMistake {
             return TextResult(
-                text: "\(mistake.what) at line \(mistake.line), column \(mistake.column).",
+                text: mistake.sentence,
                 status: "MISTAKE AT LINE \(mistake.line)", failed: true
             )
         } catch let mistake as Mistake {
-            return TextResult(text: "\(mistake.what), at line \(mistake.line).", status: "MISTAKE AT LINE \(mistake.line)", failed: true)
+            return TextResult(text: "Line \(mistake.line): \(mistake.what).", status: "MISTAKE AT LINE \(mistake.line)", failed: true)
         } catch {
             return TextResult(text: error.localizedDescription, status: toPlist ? "CANNOT BE A PLIST" : "NOT A PLIST", failed: true)
         }

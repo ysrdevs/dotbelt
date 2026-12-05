@@ -9,7 +9,7 @@ struct JSONFormatter: TextTool {
     )
     let slots = [TextSlot(key: "text", label: "JSON", prompt: "Paste JSON here")]
     let options = [
-        Option(key: "shape", label: "Shape", kind: .pick([("tidy", "Tidy"), ("small", "Minify")]), start: "tidy"),
+        Option(key: "shape", label: "Shape", kind: .pick([("tidy", "Tidy"), ("small", "Shrink")]), start: "tidy"),
         Option(
             key: "indent", label: "Indent", kind: .pick([("2", "2"), ("4", "4"), ("tab", "Tab")]), start: "2",
             when: { $0["shape"] == "tidy" }
@@ -30,7 +30,7 @@ struct JSONFormatter: TextTool {
             return TextResult(text: written, status: "VALID · \(lines) \(lines == 1 ? "LINE" : "LINES")")
         } catch let mistake as JSONMistake {
             return TextResult(
-                text: "\(mistake.what) at line \(mistake.line), column \(mistake.column).",
+                text: mistake.sentence,
                 status: "MISTAKE AT LINE \(mistake.line)", failed: true
             )
         } catch {
@@ -43,6 +43,9 @@ struct JSONMistake: Error {
     let what: String
     let line: Int
     let column: Int
+
+    /// The mistake in a sentence, its place first, since what is wrong can be a sentence or two itself.
+    var sentence: String { "Line \(line), column \(column): \(what)." }
 }
 
 /// JSON as written: numbers and strings keep their exact spelling.

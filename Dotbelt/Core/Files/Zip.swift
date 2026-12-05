@@ -12,6 +12,8 @@ struct Zip: FileTool {
     let verb = "Zip"
     let doing = "Zipping"
     let together = true
+    // What goes into an archive is not joined end to end, so the order it is listed in is nothing to choose.
+    let inOrder = false
 
     /// What never goes into an archive: the Finder's notes on how a folder is laid out, and the
     /// folders of spare parts that other archives leave behind.

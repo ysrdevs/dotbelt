@@ -189,8 +189,14 @@ struct RenameScreen: View {
             case .number:
                 ControlLabel(text: "Name")
                 Field(prompt: "Keep each file's own name", text: $model.rule.base, mono: true)
-                ControlLabel(text: "First number")
-                Field(prompt: "1", text: Binding(get: { String(model.rule.start) }, set: { model.rule.start = Int($0) ?? 1 }), mono: true)
+                // The label and its short box share a row: with a row each, this rule is too tall
+                // for the smallest window.
+                HStack {
+                    ControlLabel(text: "First number")
+                    Spacer()
+                    Field(prompt: "1", text: Binding(get: { String(model.rule.start) }, set: { model.rule.start = Int($0) ?? 1 }), mono: true)
+                        .frame(width: 96)
+                }
                 ControlLabel(text: "Digits")
                 Segmented(
                     choices: [("1", "1"), ("2", "01"), ("3", "001"), ("4", "0001")],
@@ -200,7 +206,7 @@ struct RenameScreen: View {
                 Segmented(choices: [("lower", "lower"), ("upper", "UPPER"), ("title", "Title")], value: $model.rule.capitals)
             }
             Spacer(minLength: 0)
-            Text("The ending of a name, such as .jpg, is never changed.")
+            Text("Endings such as .jpg are never changed.")
                 .font(.system(size: 11))
                 .foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)

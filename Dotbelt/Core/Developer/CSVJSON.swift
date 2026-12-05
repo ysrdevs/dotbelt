@@ -19,14 +19,23 @@ struct CSVJSON: TextTool {
 
     func run(_ input: [String: String], _ settings: Settings) -> TextResult {
         let text = input["text"] ?? ""
-        guard text.contains(where: { !$0.isWhitespace }) else { return TextResult() }
+        guard let first = text.first(where: { !$0.isWhitespace }) else { return TextResult() }
+        // JSON begins with a bracket. What is pasted the wrong way round is said plainly, rather
+        // than read as a table of one odd row or as JSON with a mistake at its first letter.
+        let bracket = first == "[" || first == "{"
         do {
-            return settings["direction"] == "csv"
-                ? try toCSV(text, headings: settings.flag("headings"))
-                : try toJSON(text, headings: settings.flag("headings"), guess: settings.flag("guess"))
+            if settings["direction"] == "csv" { return try toCSV(text, headings: settings.flag("headings")) }
+            var reader = JSONReader(text)
+            if bracket, (try? reader.document()) != nil {
+                return TextResult(text: "This looks like JSON already. Choose To CSV to turn it into CSV.", status: "THIS IS JSON", failed: true)
+            }
+            return try toJSON(text, headings: settings.flag("headings"), guess: settings.flag("guess"))
         } catch let mistake as JSONMistake {
+            if !bracket {
+                return TextResult(text: "This does not look like JSON. Choose To JSON to turn CSV into JSON.", status: "NOT JSON", failed: true)
+            }
             return TextResult(
-                text: "\(mistake.what) at line \(mistake.line), column \(mistake.column).",
+                text: mistake.sentence,
                 status: "MISTAKE AT LINE \(mistake.line)", failed: true
             )
         } catch {

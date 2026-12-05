@@ -299,7 +299,7 @@ struct SpeakScreen: View {
             .scrollPosition(id: $inSight, anchor: .center)
             .onAppear { inSight = model.voice }
             .onChange(of: model.language) { _, _ in inSight = model.voice }
-            .frame(minHeight: 72, maxHeight: .infinity)
+            .frame(minHeight: 64, maxHeight: .infinity)
             .panel(radius: 11, fill: Color.black.opacity(0.4))
             .padding(.bottom, 20)
             HStack {

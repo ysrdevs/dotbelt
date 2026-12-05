@@ -101,7 +101,7 @@ func checkDeveloper() {
         let sorted = run(tool, ["text": #"{"b":1,"a":2}"#], ["sort": "yes", "shape": "small"])
         check(sorted.text == #"{"a":2,"b":1}"#, "it can sort keys and minify")
         let wrong = run(tool, ["text": "{\n  \"a\": 1,\n  \"b\" 2\n}"])
-        check(wrong.failed && wrong.text.contains("line 3, column 7"), "a missing colon is pointed at by line and column")
+        check(wrong.failed && wrong.text.hasPrefix("Line 3, column 7: "), "a missing colon is pointed at by line and column")
         check(run(tool, ["text": "[1,2,]"]).failed && run(tool, ["text": "{\"a\":01}"]).failed && run(tool, ["text": "[1] x"]).failed, "trailing commas, leading zeros and trailing text are refused")
         check(run(tool, ["text": "   "]).text.isEmpty, "nothing in gives nothing out")
     }
@@ -190,9 +190,9 @@ func checkDeveloper() {
         let plain = read(known)
         print("     " + plain.text.replacingOccurrences(of: "\n", with: "\n     "))
         check(plain.text.hasPrefix("Header\n{\n  \"alg\": \"HS256\",\n  \"typ\": \"JWT\"\n}\n\nPayload\n{\n  \"sub\": \"1234567890\",\n  \"name\": \"John Doe\",\n  \"iat\": 1516239022\n}\n\n"), "JWT Decoder tidies the header and payload of the well-known example token")
-        check(plain.text.contains("\nDates       UTC                  Local\nIssued      2018-01-18 01:30:22  2018-01-18 02:30:22 UTC+1  issued 8 years ago\n"), "it shows iat in UTC and local time, and how long ago")
+        check(plain.text.contains("\nDates\nIssued      issued 8 years ago\n            2018-01-18 01:30:22 UTC\n            2018-01-18 02:30:22 UTC+1\n"), "it shows iat in UTC and local time, and how long ago")
         check(plain.status == "NOT CHECKED" && !plain.failed && plain.text.hasSuffix("Signed with HS256. Type the secret to check the signature."), "without a secret the signature is not checked")
-        check(marked(plain, .quiet) == ["Header", "Payload", "Dates       UTC                  Local", "Signature"], "the headings are marked quiet")
+        check(marked(plain, .quiet) == ["Header", "Payload", "Dates", "Signature"], "the headings are marked quiet")
         check(read(known, "your-256-bit-secret").status == "SIGNATURE VALID" && read(known, "your-256-bit-secret").text.hasSuffix("The signature is right for this secret."), "the right secret proves the HS256 signature")
         check(read(known, "your-256-bit-secreT").status == "SIGNATURE WRONG" && read(known.replacingOccurrences(of: "kpvaG4", with: "kpvaG5"), "your-256-bit-secret").status == "SIGNATURE WRONG", "a wrong secret or a changed payload is caught")
         check(read("Authorization: Bearer " + known.prefix(40) + "\n  " + known.dropFirst(40) + "\n", "your-256-bit-secret").status == "SIGNATURE VALID", "\"Bearer\" in front and line breaks inside are forgiven")
@@ -200,15 +200,15 @@ func checkDeveloper() {
         let old = "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MiIsIm5hbWUiOiJab8OrIPCfmIAiLCJleHAiOjE3OTQ0ODEyMDAsImlhdCI6MTc5NDM5ODQwMCwibmJmIjoxNzk0Mzk4NDAwfQ.Ma9eiC_NNZsdiDpRZvk5-sWcIRSyZ8k84Qtn969yIzLz4evmyg8rs8B0VPhib99f"
         let expired = read(old, "s3cret")
         check(expired.status == "SIGNATURE VALID · EXPIRED" && expired.text.contains("\"name\": \"Zoë \u{1F600}\""), "an HS384 token is checked, accents and emoji in it are shown, and it is called expired")
-        check(expired.text.contains("Expires     2026-11-12 11:00:00  2026-11-12 12:00:00 UTC+1  expired 3 days ago\nIssued      2026-11-11 12:00:00  2026-11-11 13:00:00 UTC+1  issued 4 days ago\nNot before  2026-11-11 12:00:00  2026-11-11 13:00:00 UTC+1  started 4 days ago"), "exp, iat and nbf are all written out: expired 3 days ago")
+        check(expired.text.contains("Expires     expired 3 days ago\n            2026-11-12 11:00:00 UTC\n            2026-11-12 12:00:00 UTC+1\nIssued      issued 4 days ago\n            2026-11-11 12:00:00 UTC\n            2026-11-11 13:00:00 UTC+1\nNot before  started 4 days ago\n            2026-11-11 12:00:00 UTC\n            2026-11-11 13:00:00 UTC+1"), "exp, iat and nbf are all written out: expired 3 days ago")
         let coming = "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MiIsImV4cCI6MTc5NDc1MTUwMCwibmJmIjoxNzk0NzQ0NjAwfQ.7NUlHl3Nid9GtQMnqdcIJX-0LvGt0exV50BFUIYDPTly1p5ISzBaOKVUTRwHAia8SddCflwSJ65G0efyVWBDFg"
         let fresh = read(coming, "another secret")
-        check(fresh.status == "SIGNATURE VALID" && fresh.text.contains("Expires     2026-11-15 14:05:00  2026-11-15 15:05:00 UTC+1  expires in 2 hours\nNot before  2026-11-15 12:10:00  2026-11-15 13:10:00 UTC+1  starts in 10 minutes"), "an HS512 token is checked: expires in 2 hours")
+        check(fresh.status == "SIGNATURE VALID" && fresh.text.contains("Expires     expires in 2 hours\n            2026-11-15 14:05:00 UTC\n            2026-11-15 15:05:00 UTC+1\nNot before  starts in 10 minutes\n            2026-11-15 12:10:00 UTC\n            2026-11-15 13:10:00 UTC+1"), "an HS512 token is checked: expires in 2 hours")
         check(read(coming, "s3cret").status == "SIGNATURE WRONG", "and the wrong secret for it is caught")
         let york = tool.run(["token": coming], Settings(), now: now, zone: TimeZone(identifier: "America/New_York")!)
-        check(york.text.contains("Local\nExpires     2026-11-15 14:05:00  2026-11-15 09:05:00 UTC-5  "), "local time follows the time zone given")
+        check(york.text.contains("Dates\nExpires     expires in 2 hours\n            2026-11-15 14:05:00 UTC\n            2026-11-15 09:05:00 UTC-5\n"), "local time follows the time zone given")
         let summer = tool.run(["token": "eyJhbGciOiJub25lIn0.eyJpYXQiOjE3ODMwMDAwMDB9."], Settings(), now: now, zone: TimeZone(identifier: "America/New_York")!)
-        check(summer.text.contains("Issued      2026-07-02 13:46:40  2026-07-02 09:46:40 UTC-4  "), "a date in summer is shown with summer's distance from UTC, not today's")
+        check(summer.text.contains("            2026-07-02 13:46:40 UTC\n            2026-07-02 09:46:40 UTC-4\n"), "a date in summer is shown with summer's distance from UTC, not today's")
 
         let other = read("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.bm90IGEgcmVhbCBzaWduYXR1cmU", "a secret")
         check(other.status == "NOT CHECKED" && !other.failed && other.text.contains("\"sub\": \"1\"") && other.text.hasSuffix("Signed with RS256, which needs a public key and not a secret. The signature cannot be checked here."), "an RS256 token is decoded, and says its signature cannot be checked here")
@@ -236,15 +236,17 @@ func checkDeveloper() {
         let unix = read("1794753000")
         print("     " + unix.text.replacingOccurrences(of: "\n", with: "\n     "))
         check(unix.text == """
-        Local time    Sunday 15 November 2026, 15:30:00 UTC+1
-        UTC           Sunday 15 November 2026, 14:30:00
+        Local time    Sun 15 November 2026
+                      15:30:00 UTC+1
+        UTC           Sun 15 November 2026
+                      14:30:00
         Unix seconds  1794753000
         Milliseconds  1794753000000
         ISO 8601      2026-11-15T14:30:00Z
         From now      in 2 hours
         Read as       seconds since 1970
         """ && unix.status == "IN 2 HOURS", "Timestamp Converter shows a Unix time every way")
-        check(read("1794753000", ["first": "utc"]).text.hasPrefix("UTC           Sunday 15 November 2026, 14:30:00\nLocal time    Sunday 15 November 2026, 15:30:00 UTC+1\nUnix"), "UTC can be shown first")
+        check(read("1794753000", ["first": "utc"]).text.hasPrefix("UTC           Sun 15 November 2026\n              14:30:00\nLocal time    Sun 15 November 2026\n              15:30:00 UTC+1\nUnix"), "UTC can be shown first")
         let milli = read("1794753000123"), micro = read("1794753000123456"), nano = read("1794753000123456789")
         check(row("Read as", milli) == "milliseconds since 1970" && row("ISO 8601", milli) == "2026-11-15T14:30:00.123Z" && row("Unix seconds", milli) == "1794753000", "thirteen digits are milliseconds")
         check(row("Read as", micro) == "microseconds since 1970" && row("Read as", nano) == "nanoseconds since 1970" && row("Milliseconds", micro) == "1794753000123" && row("Milliseconds", nano) == "1794753000123", "sixteen are microseconds and nineteen nanoseconds")
@@ -260,8 +262,8 @@ func checkDeveloper() {
         check(row("Read as", read("2026-11-15T14:30:00Z")) == "a date with its own time zone" && row("Read as", read("2026-11-15 15:30")) == "a date in local time", "it says whether the date named a time zone or was taken as local")
         check(row("Unix seconds", read("2026-11-15")) == "1794697200" && row("Unix seconds", read("11/15/2026")) == "1794697200" && row("Unix seconds", read("15 November 2026")) == "1794697200", "a date with no time is midnight, local time")
         check(row("Unix seconds", read("11/15/26")) == "1794697200" && row("Unix seconds", read("November 15th 2026 at 3:30pm")) == "1794753000", "looser spellings are read too: a two-digit year, and \"at 3:30pm\"")
-        check(row("Unix seconds", read("2026-07-01 12:00")) == "1782900000" && row("Local time", read("1782900000")) == "Wednesday 1 July 2026, 12:00:00 UTC+2", "summer time is allowed for")
-        check(row("Local time", read("1794753000", zone: TimeZone(identifier: "America/St_Johns")!)) == "Sunday 15 November 2026, 11:00:00 UTC-3:30" && row("Unix seconds", read("2026-11-15 11:00", zone: TimeZone(identifier: "America/St_Johns")!)) == "1794753000", "local time follows the time zone given, half hours too")
+        check(row("Unix seconds", read("2026-07-01 12:00")) == "1782900000" && read("1782900000").text.hasPrefix("Local time    Wed 1 July 2026\n              12:00:00 UTC+2\n"), "summer time is allowed for")
+        check(read("1794753000", zone: TimeZone(identifier: "America/St_Johns")!).text.hasPrefix("Local time    Sun 15 November 2026\n              11:00:00 UTC-3:30\n") && row("Unix seconds", read("2026-11-15 11:00", zone: TimeZone(identifier: "America/St_Johns")!)) == "1794753000", "local time follows the time zone given, half hours too")
         let empty = read("")
         check(row("Unix seconds", empty) == "1794744000" && empty.status == "NOW" && row("Read as", empty) == "the present moment" && !empty.failed, "nothing typed shows the present moment")
         check(read("1794743940").status == "1 MINUTE AGO" && read("1794657600").status == "1 DAY AGO" && read("1826280000").status == "IN 1 YEAR", "how long ago or ahead is said in the largest unit that fits")
@@ -508,8 +510,9 @@ func checkDeveloper() {
         check(toCSV(#"[{"a":"caf\u00e9 \ud83d\ude00\nx \"y\" \\ \/","b":" pad ","c":1.50}]"#).text == "a,b,c\n\"café \u{1F600}\nx \"\"y\"\" \\ /\",\" pad \",1.50", "escapes in JSON text are read, and numbers stay as written")
         check(toCSV(#"{"a":1,"b":"x"}"#).text == "a,b\n1,x" && toCSV("[[1,\"a,b\"],[2,null]]").text == "1,\"a,b\"\n2," && toCSV("[]").text.isEmpty, "one object is one row, a list of lists is a table, and an empty list is nothing")
         let cut = toCSV("[{\"a\": 1},\n {\"a\": ]")
-        check(cut.failed && cut.status == "MISTAKE AT LINE 2" && cut.text.contains("line 2, column 8"), "JSON with a mistake is a plain failure that says where")
+        check(cut.failed && cut.status == "MISTAKE AT LINE 2" && cut.text.hasPrefix("Line 2, column 8: "), "JSON with a mistake is a plain failure that says where")
         check(toCSV("[1, 2, 3]").failed && toCSV("\"text\"").failed && toCSV("[{\"a\":1}, 2]").status == "NOT A LIST" && toCSV("[1]").text.contains("needs a list of objects"), "JSON that is not a list of objects is a plain failure")
+        check(toCSV(table).status == "NOT JSON" && toCSV(table).text.contains("Choose To JSON") && toJSON(list).status == "THIS IS JSON" && toJSON(list).text.contains("Choose To CSV") && !toJSON("[x],y\n1,2").failed, "a table given where JSON is wanted, or JSON where a table is, is said plainly")
         check(toCSV(toJSON(table).text).text == "name,age,active,note\nAda,36,true,\"likes \"\"quotes\"\", commas\"\nBob,007,false,\"two\nlines\"", "CSV turned to JSON and back is the same table")
         check(toJSON("").text.isEmpty && toCSV("  \n").text.isEmpty && !toCSV("").failed, "nothing in gives nothing out")
         let long = "id,name,price,stock\n" + (0..<30_000).map { "\($0),\"Item, number \($0)\",\($0).50,true\n" }.joined()
@@ -986,15 +989,15 @@ private func checkPlistJSON() {
     ]
     for (text, words, line) in mistakes {
         let bad = toJSON(text)
-        if bad.text != "\(words), at line \(line)." { print("     gave: \(bad.text)") }
-        check(bad.failed && bad.text == "\(words), at line \(line)." && bad.status == "MISTAKE AT LINE \(line)", "a property list that is wrong is a plain failure that names the line: \(words.prefix(44))")
+        if bad.text != "Line \(line): \(words)." { print("     gave: \(bad.text)") }
+        check(bad.failed && bad.text == "Line \(line): \(words)." && bad.status == "MISTAKE AT LINE \(line)", "a property list that is wrong is a plain failure that names the line: \(words.prefix(44))")
     }
-    check(toJSON("hello").failed && toJSON("hello").text.hasPrefix("This is not XML.") && toJSON("<plist></plist>").text == "There is no value in this property list." && toJSON("<plist></plist>").status == "NOT A PLIST" && toJSON("bplist00\u{FFFD}").text.hasPrefix("This is a binary property list"), "text that is no property list, an empty one and a binary one are plain failures")
+    check(toJSON("hello").failed && toJSON("hello").text.hasPrefix("Line 1: This is not XML.") && toJSON("<plist></plist>").text == "There is no value in this property list." && toJSON("<plist></plist>").status == "NOT A PLIST" && toJSON("bplist00\u{FFFD}").text.hasPrefix("This is a binary property list"), "text that is no property list, an empty one and a binary one are plain failures")
     let nothing = toPlist("{\"a\": 1, \"gone\": null}"), item = toPlist("{\"list\": [1, null]}")
     check(nothing.failed && nothing.status == "CANNOT BE A PLIST" && nothing.text == "The value of \"gone\" is null, which a property list cannot hold. Take it out, or put a value in its place." && item.text.hasPrefix("Item 2 of the value of \"list\" is null"), "null, which a property list cannot hold, is refused and the place named")
     check(toPlist("{\"a\": 1, \"a\": 2}").text == "The key \"a\" is used twice in the same object, which a property list cannot hold." && toPlist("{\"a\": \"x\\u0001\"}").failed && toPlist("{\"a\": \"x\\u0001\"}").text.contains("number 1"), "so are a key used twice and a character XML cannot carry")
     let cut = toPlist("{\"a\": [1,\n  2,\n")
-    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "The JSON ends too soon at line 3, column 1.", "JSON with a mistake names its line and column")
+    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "Line 3, column 1: The JSON ends too soon.", "JSON with a mistake names its line and column")
     check(toJSON("{\"a\": 1}").status == "THIS IS JSON" && toJSON("[1]").failed && toPlist(list).status == "NOT JSON" && toPlist(list).text.contains("Choose To JSON"), "JSON given where a property list is wanted, or the other way round, is said plainly")
     check(toJSON("").text.isEmpty && toPlist(" \n ").status.isEmpty && !toJSON("").failed, "nothing in gives nothing out")
 
@@ -1177,7 +1180,7 @@ private func checkXMLFormatter() {
         ("<a><![X[ ]]></a>", "After <! only a comment, CDATA or DOCTYPE can come", 1, 4),
     ]
     for (text, words, line, column) in mistakes {
-        let bad = tidy(text), wanted = "\(words) at line \(line), column \(column)."
+        let bad = tidy(text), wanted = "Line \(line), column \(column): \(words)."
         if bad.text != wanted { print("     \(text.debugDescription) gave: \(bad.text)") }
         check(bad.failed && bad.text == wanted && bad.status == "MISTAKE AT LINE \(line)" && shrink(text).text == wanted, "XML that is wrong is a plain failure with its line and column: \(words.prefix(50))")
     }
@@ -1684,8 +1687,8 @@ private func checkYAMLJSON() {
     ]
     for (text, words, line) in mistakes {
         let bad = toJSON(text)
-        if bad.text != "\(words), at line \(line)." { print("     \(text.debugDescription) gave: \(bad.text)") }
-        check(bad.failed && bad.text == "\(words), at line \(line)." && bad.status == "MISTAKE AT LINE \(line)", "YAML that is wrong is a plain failure that names the line: \(words.prefix(48))")
+        if bad.text != "Line \(line): \(words)." { print("     \(text.debugDescription) gave: \(bad.text)") }
+        check(bad.failed && bad.text == "Line \(line): \(words)." && bad.status == "MISTAKE AT LINE \(line)", "YAML that is wrong is a plain failure that names the line: \(words.prefix(48))")
     }
 
     let source = #"""
@@ -1802,7 +1805,8 @@ private func checkYAMLJSON() {
     check(toYAML("\"two\\nlines\\n\"").text == "|\n  two\n  lines" && toYAML("{\"a\":\"x\\ny\",\"b\":\"x\\n\\ny\\n\\n\\n\",\"c\":[\" lead\\nnext\\n\"]}").text == "a: |-\n  x\n  y\nb: |+\n  x\n\n  y\n\n\nc:\n  - |2\n     lead\n    next" && toYAML("{\"a\":\"x \\ny\",\"b\":\"x\\r\\ny\",\"c\":\"\\n\\n\",\"d\":\"tab\\tin\\nblock\"}").text == "a: \"x \\ny\"\nb: \"x\\r\\ny\"\nc: \"\\n\\n\"\nd: |-\n  tab\tin\n  block", "a block is used only for text it hands back unchanged; lines that end in a space, and other line breaks, go in quotes")
     check(toYAML("{}").text == "{}" && toYAML("[]").text == "[]" && toYAML("7").text == "7" && toYAML("null").text == "null" && toYAML("{\"a\":{},\"b\":[],\"c\":[{},[]]}").text == "a: {}\nb: []\nc:\n  - {}\n  - []", "an empty map and an empty list are written in brackets")
     let cut = toYAML("{\"a\": [1,\n  2,\n"), twice = toYAML("{\"a\": 1, \"a\": 2}")
-    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "The JSON ends too soon at line 3, column 1." && twice.failed && twice.status == "CANNOT BE YAML" && twice.text == "The key \"a\" is written twice in the same object, which YAML does not allow.", "JSON with a mistake names its line and column, and a key written twice is refused")
+    check(cut.failed && cut.status == "MISTAKE AT LINE 3" && cut.text == "Line 3, column 1: The JSON ends too soon." && twice.failed && twice.status == "CANNOT BE YAML" && twice.text == "The key \"a\" is written twice in the same object, which YAML does not allow.", "JSON with a mistake names its line and column, and a key written twice is refused")
+    check(toYAML("name: Ada\ntags:\n  - a\n").status == "NOT JSON" && toYAML("- a\n- b").text.contains("Choose To JSON") && toYAML("tru").status == "MISTAKE AT LINE 1", "YAML given where JSON is wanted is said plainly")
 
     // JSON made by chance, full of text that YAML would read as something else, must come back unchanged.
     var dice = Dice(state: 808), wrong: [String] = [], blocks = 0
@@ -1826,9 +1830,9 @@ private func checkYAMLJSON() {
     }.joined()
     var burst = TextResult()
     let tookBomb = seconds { burst = toJSON(bomb) }
-    check(burst.failed && burst.text.hasPrefix("The aliases here repeat one another more than can be written out, at line ") && tookBomb < 1, "aliases that multiply without end are refused, at once")
+    check(burst.failed && burst.text.hasPrefix("Line ") && burst.text.hasSuffix(": The aliases here repeat one another more than can be written out.") && tookBomb < 1, "aliases that multiply without end are refused, at once")
     let nests = [String(repeating: "[", count: 400) + String(repeating: "]", count: 400), (0..<400).map { String(repeating: " ", count: $0) + "k:" }.joined(separator: "\n"), (0..<400).map { String(repeating: " ", count: $0 * 2) + "-" }.joined(separator: "\n")]
-    check(nests.allSatisfy { toJSON($0).failed && toJSON($0).text.hasPrefix("This is nested too deeply, at line ") }, "brackets, maps and lists 400 deep are refused plainly")
+    check(nests.allSatisfy { toJSON($0).failed && toJSON($0).text.hasPrefix("Line ") && toJSON($0).text.hasSuffix(": This is nested too deeply.") }, "brackets, maps and lists 400 deep are refused plainly")
     let deepest = [String(repeating: "[", count: 99) + "x" + String(repeating: "]", count: 99), (0..<99).map { String(repeating: " ", count: $0) + "k:" }.joined(separator: "\n") + " v", (0..<99).map { String(repeating: " ", count: $0 * 2) + "-" }.joined(separator: "\n") + " v"]
     let fits = onSmallStack { deepest.map { toJSON($0) } } ?? []
     let nested = String(repeating: "{\"a\":[", count: 250) + "1" + String(repeating: "]}", count: 250)
