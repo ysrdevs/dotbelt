@@ -52,13 +52,13 @@ func checkText() {
     // Extract Text
     do {
         let tool = ExtractText()
-        let photo = Fixture.photo("words.jpg", words: "Dotkit reads 2026")
+        let photo = Fixture.photo("words.jpg", words: "Dotbelt reads 2026")
         let before = try? Data(contentsOf: photo)
         let made = run(tool, [photo])
         let saved = made.first?.file.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         print("     the photo reads: \(made.first?.text ?? made.first?.note ?? "")")
-        check(made.count == 1 && made[0].text == "Dotkit reads 2026" && made[0].note == "3 words", "Extract Text reads the words in a photo and counts them")
-        check(made.first?.file?.lastPathComponent == "words.txt" && saved == "Dotkit reads 2026\n", "it saves them as a .txt file named after the photo")
+        check(made.count == 1 && made[0].text == "Dotbelt reads 2026" && made[0].note == "3 words", "Extract Text reads the words in a photo and counts them")
+        check(made.first?.file?.lastPathComponent == "words.txt" && saved == "Dotbelt reads 2026\n", "it saves them as a .txt file named after the photo")
         check((try? Data(contentsOf: photo)) == before && before != nil, "the photo is still there and unchanged")
 
         let accents = run(tool, [Fixture.photo("accents.png", width: 1200, height: 900, kind: .png, words: "Café Zürich")])
@@ -388,7 +388,7 @@ private func checkMarkdown() {
     check(html("&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;") == "<p>\u{A0} &amp; © Æ Ď\n¾ &amp;HilbertSpace; &amp;DifferentialD;\n&amp;ClockwiseContourIntegral; &amp;ngE;</p>", "the common entities are read; the rarest of HTML5's names stay as typed")
 
     let page = """
-    Dotkit *notes* & <more>
+    Dotbelt *notes* & <more>
     =======================
 
     ## Lists
@@ -410,7 +410,7 @@ private func checkMarkdown() {
 
     Line one\\
     line two with `code`, a [link](https://example.com/?a=1&b=2 "Title") and ![a picture](pic.png).
-    See <https://dotkit.app> or [the docs][docs].
+    See <https://dotbelt.app> or [the docs][docs].
 
     ---
 
@@ -423,7 +423,7 @@ private func checkMarkdown() {
     let made = run(tool, ["text": page])
     print("     " + made.text.replacingOccurrences(of: "\n", with: "\n     "))
     check(made.text == """
-    <h1>Dotkit <em>notes</em> &amp; <more></h1>
+    <h1>Dotbelt <em>notes</em> &amp; <more></h1>
     <h2>Lists</h2>
     <ol>
     <li>First</li>
@@ -447,7 +447,7 @@ private func checkMarkdown() {
     </code></pre>
     <p>Line one<br />
     line two with <code>code</code>, a <a href="https://example.com/?a=1&amp;b=2" title="Title">link</a> and <img src="pic.png" alt="a picture" />.
-    See <a href="https://dotkit.app">https://dotkit.app</a> or <a href="/docs/" title="Docs">the docs</a>.</p>
+    See <a href="https://dotbelt.app">https://dotbelt.app</a> or <a href="/docs/" title="Docs">the docs</a>.</p>
     <hr />
     <table>
     <thead>

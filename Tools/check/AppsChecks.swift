@@ -267,14 +267,14 @@ func checkApps() {
     // Uninstall Apps: moving to the Trash
     do {
         let mac = MadeUpMac("apps-binned")
-        let app = mac.app("Dotkit Check", id: "com.example.dotkit-check")
+        let app = mac.app("Dotbelt Check", id: "com.example.dotbelt-check")
         let kept = mac.file(mac.root.appendingPathComponent("Elsewhere/kept/file"))
         mac.put([
-            "Library/Preferences/com.example.dotkit-check.plist", "Library/Caches/com.example.dotkit-check/",
-            "Library/Application Support/Dotkit Check/", "Library/Preferences/com.example.dotkit-check2.plist",
-            "Shared Library/PrivilegedHelperTools/com.example.dotkit-check.tool",
+            "Library/Preferences/com.example.dotbelt-check.plist", "Library/Caches/com.example.dotbelt-check/",
+            "Library/Application Support/Dotbelt Check/", "Library/Preferences/com.example.dotbelt-check2.plist",
+            "Shared Library/PrivilegedHelperTools/com.example.dotbelt-check.tool",
         ])
-        let link = mac.library.appendingPathComponent("Logs/com.example.dotkit-check")
+        let link = mac.library.appendingPathComponent("Logs/com.example.dotbelt-check")
         try? FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: kept.deletingLastPathComponent())
         let tools = mac.shared.appendingPathComponent("PrivilegedHelperTools")
@@ -287,12 +287,12 @@ func checkApps() {
         }
         func item(_ path: String) -> Uninstall.Item? { plan.items.first { $0.url.path == mac.root.appendingPathComponent(path).path } }
         check(mac.leftovers(plan) == [
-            "Library/Preferences/com.example.dotkit-check.plist", "Library/Caches/com.example.dotkit-check", "Library/Logs/com.example.dotkit-check",
-            "Library/Application Support/Dotkit Check", "Shared Library/PrivilegedHelperTools/com.example.dotkit-check.tool",
+            "Library/Preferences/com.example.dotbelt-check.plist", "Library/Caches/com.example.dotbelt-check", "Library/Logs/com.example.dotbelt-check",
+            "Library/Application Support/Dotbelt Check", "Shared Library/PrivilegedHelperTools/com.example.dotbelt-check.tool",
         ], "the app's five leftovers are found, and the look-alike is not")
-        check(item("Shared Library/PrivilegedHelperTools/com.example.dotkit-check.tool")?.movable == false
+        check(item("Shared Library/PrivilegedHelperTools/com.example.dotbelt-check.tool")?.movable == false
             && plan.items.filter { !$0.movable }.count == 1, "a thing in a folder this account cannot change is marked as not movable")
-        check((item("Library/Logs/com.example.dotkit-check")?.bytes ?? 9999) < 1000, "a link counts as itself, not as what it leads to")
+        check((item("Library/Logs/com.example.dotbelt-check")?.bytes ?? 9999) < 1000, "a link counts as itself, not as what it leads to")
 
         // A plan that has been tampered with moves nothing from outside the folders that were searched.
         var forged = plan
@@ -306,22 +306,22 @@ func checkApps() {
         let blocked = Uninstall.trash(plan, everything)
         lock(mac.applications, false)
         check(blocked.moved.isEmpty && blocked.stuck.map(\.item.kind) == [.app] && blocked.stuck.first?.why == "Needs an administrator."
-            && mac.here("Applications/Dotkit Check.app") && mac.here("Library/Preferences/com.example.dotkit-check.plist")
-            && mac.here("Library/Caches/com.example.dotkit-check"), "when the app cannot be moved it says who can, and nothing else is touched")
+            && mac.here("Applications/Dotbelt Check.app") && mac.here("Library/Preferences/com.example.dotbelt-check.plist")
+            && mac.here("Library/Caches/com.example.dotbelt-check"), "when the app cannot be moved it says who can, and nothing else is touched")
 
         // The real thing: the app, two leftovers and the link go; one leftover is not ticked.
-        let unticked = mac.library.appendingPathComponent("Application Support/Dotkit Check")
+        let unticked = mac.library.appendingPathComponent("Application Support/Dotbelt Check")
         let result = Uninstall.trash(plan, everything.subtracting([unticked]))
         binned += result.moved.count
         check(result.moved.map(\.kind) == [.app, .caches, .settings, .logs], "the app goes first, then the ticked leftovers (\(result.moved.count) moved to the Trash)")
-        check(!mac.here("Applications/Dotkit Check.app") && !mac.here("Library/Preferences/com.example.dotkit-check.plist")
-            && !mac.here("Library/Caches/com.example.dotkit-check") && !mac.here("Library/Logs/com.example.dotkit-check"),
+        check(!mac.here("Applications/Dotbelt Check.app") && !mac.here("Library/Preferences/com.example.dotbelt-check.plist")
+            && !mac.here("Library/Caches/com.example.dotbelt-check") && !mac.here("Library/Logs/com.example.dotbelt-check"),
             "what was moved is no longer where it was")
-        check(mac.here("Library/Application Support/Dotkit Check/one") && mac.here("Library/Preferences/com.example.dotkit-check2.plist"),
+        check(mac.here("Library/Application Support/Dotbelt Check/one") && mac.here("Library/Preferences/com.example.dotbelt-check2.plist"),
             "what was not ticked, and the look-alike, are still there")
         check(mac.here("Elsewhere/kept/file"), "moving a link leaves what it led to alone")
         check(result.stuck.count == 1 && result.stuck.first?.item.kind == .helper && result.stuck.first?.why == "Needs an administrator."
-            && mac.here("Shared Library/PrivilegedHelperTools/com.example.dotkit-check.tool"), "the thing that needs an administrator is reported and left")
+            && mac.here("Shared Library/PrivilegedHelperTools/com.example.dotbelt-check.tool"), "the thing that needs an administrator is reported and left")
         let again = Uninstall.trash(plan, everything.subtracting([unticked]))
         check(again.moved.isEmpty && again.stuck.count == 1, "asking again moves nothing more")
     }
@@ -348,7 +348,7 @@ func checkApps() {
         mac.launcher("Library/LaunchAgents/com.example.sync.AutoUpdate.plist", [tool], ["Disabled": true, "RunAtLoad": true])
         mac.launcher("Library/LaunchAgents/com.vendor.thing.plist", [tool], ["AssociatedBundleIdentifiers": "com.example.driftwood"])
         mac.launcher("Library/LaunchAgents/com.example.driftwood.plist", [tool], ["StartInterval": 3600])
-        mac.launcher("Library/LaunchAgents/com.example.dotkit-check.agent.plist", [tool])
+        mac.launcher("Library/LaunchAgents/com.example.dotbelt-check.agent.plist", [tool])
         mac.launcher("Library/LaunchAgents/odd name.plist", [tool], ["Label": "com.example.labelled"])
         mac.put(["Library/LaunchAgents/notes.txt", "Library/LaunchAgents/.hidden.plist", "Library/LaunchAgents/empty.plist"])
         try? Data().write(to: places.mine.appendingPathComponent("empty.plist"))
@@ -416,17 +416,17 @@ func checkApps() {
             && LoginItems.plain("backup") == "Backup" && LoginItems.plain("com.example.app", without: "com.example.app") == "", "labels are turned into names to read")
 
         // Only the person's own can be moved, and only from their own folder.
-        let tray = item("com.example.shared.tray")!, daemon = item("com.example.daemon")!, mineToGo = item("com.example.dotkit-check.agent")!
+        let tray = item("com.example.shared.tray")!, daemon = item("com.example.daemon")!, mineToGo = item("com.example.dotbelt-check.agent")!
         check((try? LoginItems.trash(tray, in: places)) == nil && (try? LoginItems.trash(daemon, in: places)) == nil
             && mac.here("Shared Library/LaunchAgents/com.example.shared.tray.plist") && mac.here("Shared Library/LaunchDaemons/com.example.daemon.plist"),
             "items for all users and for the system are refused and left where they are")
         var other = places
         other.mine = mac.root.appendingPathComponent("Somewhere Else")
-        check((try? LoginItems.trash(mineToGo, in: other)) == nil && mac.here("Library/LaunchAgents/com.example.dotkit-check.agent.plist"),
+        check((try? LoginItems.trash(mineToGo, in: other)) == nil && mac.here("Library/LaunchAgents/com.example.dotbelt-check.agent.plist"),
             "an item that is not in the person's own launch folder is refused")
         let moved: Void? = try? LoginItems.trash(mineToGo, in: places)
         if moved != nil { binned += 1 }
-        check(moved != nil && !mac.here("Library/LaunchAgents/com.example.dotkit-check.agent.plist") && LoginItems.read(places).count == 15,
+        check(moved != nil && !mac.here("Library/LaunchAgents/com.example.dotbelt-check.agent.plist") && LoginItems.read(places).count == 15,
             "one of the person's own is moved to the Trash and is gone from the list")
         check(mac.here("tools/helper") && mac.here("Applications/Driftwood.app/Contents/MacOS/Agent"), "the programs themselves are never touched")
     }

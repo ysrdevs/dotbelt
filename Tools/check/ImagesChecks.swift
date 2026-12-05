@@ -57,14 +57,14 @@ private func checkConvert() {
         check(now.width == 1200 && now.height == 1600 && turn(file) == 1, "a photo taken sideways comes out upright in its pixels, 1200 by 1600")
         print("     furthest any colour moved from the original: \(now.furthest(from: was)) of 255")
         check(now.furthest(from: was) <= 1, "it is the same picture, pixel for pixel, the right way up")
-        check(place(file) == 51.5007 && camera(file) == "Dotkit" && taken(file) == "2026:01:02 03:04:05", "the place, camera and date are kept")
+        check(place(file) == 51.5007 && camera(file) == "Dotbelt" && taken(file) == "2026:01:02 03:04:05", "the place, camera and date are kept")
     } else {
         check(false, "a JPEG becomes a PNG")
     }
 
     for (format, type) in [("jpeg", UTType.jpeg), ("heic", .heic), ("tiff", .tiff)] {
         let made = run(tool, [photo], ["format": format]).first?.file
-        let good = made.map { kind($0) == type && Picture.size($0)?.width == 1200 && turn($0) == 1 && place($0) == 51.5007 && camera($0) == "Dotkit" } ?? false
+        let good = made.map { kind($0) == type && Picture.size($0)?.width == 1200 && turn($0) == 1 && place($0) == 51.5007 && camera($0) == "Dotbelt" } ?? false
         check(good, "it saves \(format.uppercased()) upright with its details kept")
     }
 
@@ -131,7 +131,7 @@ private func checkResize() {
     let sideways = Fixture.photo("resize-turned.jpg", gps: true, turn: 6)
     if let file = run(tool, [sideways]).first?.file, let was = Pixels(sideways), let now = Pixels(file, upright: false) {
         check(now.width == 600 && now.height == 800 && turn(file) == 1, "a photo taken sideways comes out upright, 600 by 800")
-        check(place(file) == 51.5007 && camera(file) == "Dotkit", "and keeps its place and camera")
+        check(place(file) == 51.5007 && camera(file) == "Dotbelt", "and keeps its place and camera")
         let apart = [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)].map { was.patch($0.0, $0.1).apart(from: now.patch($0.0, $0.1)) }
         print("     colour near each corner against the original, furthest apart: \(apart.max() ?? 255) of 255")
         check((apart.max() ?? 255) <= 6, "and shows the same picture, smaller")
@@ -221,7 +221,7 @@ private func checkRotate() {
         let apart = [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)].map { was.patch($0.0, $0.1).apart(from: now.patch(1 - $0.1, $0.0)) }
         print("     colour near each corner followed across the turn, furthest apart: \(apart.max() ?? 255) of 255")
         check((apart.max() ?? 255) <= 6, "the pixels themselves are turned, not just a note in the file")
-        check(place(file) == 51.5007 && camera(file) == "Dotkit", "its place and camera are kept")
+        check(place(file) == 51.5007 && camera(file) == "Dotbelt", "its place and camera are kept")
     } else {
         check(false, "a photo taken sideways can be turned")
     }
@@ -282,7 +282,7 @@ private func checkRemoveMetadata() {
     let tool = RemoveMetadata()
     let photo = Fixture.photo("metadata-a.jpg", gps: true, turn: 6)
     let before = try? Data(contentsOf: photo)
-    check(place(photo) == 51.5007 && camera(photo) == "Dotkit" && taken(photo) != nil && turn(photo) == 6, "the photo to clean has a place, a camera, a date and was taken sideways")
+    check(place(photo) == 51.5007 && camera(photo) == "Dotbelt" && taken(photo) != nil && turn(photo) == 6, "the photo to clean has a place, a camera, a date and was taken sideways")
 
     if let file = run(tool, [photo]).first?.file {
         print("     left in the JPEG: \(groups(file))")
@@ -295,7 +295,7 @@ private func checkRemoveMetadata() {
     }
     if let file = run(tool, [photo], ["what": "place"]).first?.file {
         check(place(file) == nil && details(file)[kCGImagePropertyGPSDictionary] == nil, "removing only the location takes the place out")
-        check(camera(file) == "Dotkit" && taken(file) == "2026:01:02 03:04:05" && turn(file) == 6, "and keeps the camera, the date and the way up")
+        check(camera(file) == "Dotbelt" && taken(file) == "2026:01:02 03:04:05" && turn(file) == 6, "and keeps the camera, the date and the way up")
         check(Pixels(file, upright: false)?.bytes == Pixels(photo, upright: false)?.bytes, "again without compressing the JPEG")
     } else {
         check(false, "Remove Metadata takes only the location out of a JPEG")
@@ -332,7 +332,7 @@ private func checkRemoveMetadata() {
             let press = details(file)[kCGImagePropertyIPTCDictionary] as? [CFString: Any] ?? [:]
             check(details(file)[kCGImagePropertyGPSDictionary] == nil && press[kCGImagePropertyIPTCCity] == nil && press[kCGImagePropertyIPTCCountryPrimaryLocationName] == nil,
                   "removing only the location from a \(name.uppercased()) takes out the place and the town")
-            check(camera(file) == "Dotkit" && taken(file) != nil && press[kCGImagePropertyIPTCKeywords] != nil
+            check(camera(file) == "Dotbelt" && taken(file) != nil && press[kCGImagePropertyIPTCKeywords] != nil
                 && entry(file, kCGImagePropertyExifDictionary, kCGImagePropertyExifLensModel) != nil && turn(file) == 6,
                   "and keeps the camera, date, lens and keywords")
         } else {
@@ -628,7 +628,7 @@ private func loaded(_ name: String, kind: UTType) -> URL {
             kCGImagePropertyGPSLongitudeRef: "W", kCGImagePropertyGPSAltitude: 30.0,
         ] as [CFString: Any],
         kCGImagePropertyTIFFDictionary: [
-            kCGImagePropertyTIFFMake: "Dotkit", kCGImagePropertyTIFFModel: "Check Camera", kCGImagePropertyTIFFSoftware: "Check 1.0",
+            kCGImagePropertyTIFFMake: "Dotbelt", kCGImagePropertyTIFFModel: "Check Camera", kCGImagePropertyTIFFSoftware: "Check 1.0",
             kCGImagePropertyTIFFArtist: "A Person", kCGImagePropertyTIFFDateTime: "2026:01:02 03:04:05",
         ] as [CFString: Any],
         kCGImagePropertyExifDictionary: [
@@ -654,7 +654,7 @@ private func movingPicture(_ name: String) -> URL {
         CGImageDestinationAddImage(target, image, [
             kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2] as [CFString: Any],
             kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 51.5007, kCGImagePropertyGPSLatitudeRef: "N"] as [CFString: Any],
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Dotkit"] as [CFString: Any],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Dotbelt"] as [CFString: Any],
         ] as CFDictionary)
     }
     CGImageDestinationFinalize(target)
@@ -694,7 +694,7 @@ private func checkCrop() {
     let wide = run(tool, [sideways], ["shape": "16:9"]).first?.file, tall = run(tool, [sideways], ["shape": "9:16"]).first?.file
     check(wide.map { size(of: $0) } == "1200x675" && tall.map { size(of: $0) } == "900x1600", "16:9 is wide and 9:16 is tall whichever way the photo was held")
     if let wide, let was = Pixels(sideways), let now = Pixels(wide, upright: false) {
-        check(kind(wide) == .jpeg && wide.pathExtension == "jpg" && turn(wide) == 1 && place(wide) == 51.5007 && camera(wide) == "Dotkit", "it stays a JPEG, upright, with its place and camera")
+        check(kind(wide) == .jpeg && wide.pathExtension == "jpg" && turn(wide) == 1 && place(wide) == 51.5007 && camera(wide) == "Dotbelt", "it stays a JPEG, upright, with its place and camera")
         // The middle of the photo as shown: 462 rows down.
         let apart = [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)].map { spot in
             now.patch(spot.0, spot.1).apart(from: was.patch(spot.0, (462.5 + spot.1 * 675) / 1600))
@@ -815,7 +815,7 @@ private func checkWatermark() {
         return change(from: was, to: now, over: least)
     }
 
-    let corner = marks(photo, ["text": "Dotkit"])
+    let corner = marks(photo, ["text": "Dotbelt"])
     if let corner {
         print("     in the corner: \(corner.count) pixels changed, in a box \(corner.width) by \(corner.height) from \(corner.left), \(corner.top) to \(corner.right), \(corner.bottom) of 1200 by 800")
         check(corner.count > 3000 && corner.left > 700 && corner.top > 600, "Watermark changes pixels in the bottom right corner and nowhere else in a PNG")
@@ -824,7 +824,7 @@ private func checkWatermark() {
     } else {
         check(false, "Watermark lays words over a PNG")
     }
-    let middle = marks(photo, ["text": "Dotkit", "where": "middle", "size": "60"])
+    let middle = marks(photo, ["text": "Dotbelt", "where": "middle", "size": "60"])
     if let middle {
         print("     in the middle at 60%: a box \(middle.width) by \(middle.height) from \(middle.left), \(middle.top)")
         check(abs(middle.left + middle.right - 1199) <= 4 && abs(middle.top + middle.bottom - 799) <= 4, "in the middle the words are centred, and the rest is untouched")
@@ -832,7 +832,7 @@ private func checkWatermark() {
     } else {
         check(false, "Watermark lays words across the middle")
     }
-    if let file = run(tool, [photo], ["text": "Dotkit", "where": "tiled", "size": "20"]).first?.file, let was = Pixels(photo), let now = Pixels(file) {
+    if let file = run(tool, [photo], ["text": "Dotbelt", "where": "tiled", "size": "20"]).first?.file, let was = Pixels(photo), let now = Pixels(file) {
         // The picture as a grid of three by three: every part must have some of the words in it.
         var least = Int.max
         for row in 0..<3 {
@@ -852,11 +852,11 @@ private func checkWatermark() {
     func brightest(_ changes: [String: String]) -> Int? {
         run(tool, [black], changes).first?.file.flatMap { Pixels($0) }.map { reds($0).most }
     }
-    let solid = brightest(["text": "Dotkit", "where": "middle", "strength": "100"]), usual = brightest(["text": "Dotkit", "where": "middle"])
-    let faint = brightest(["text": "Dotkit", "where": "middle", "strength": "20"])
+    let solid = brightest(["text": "Dotbelt", "where": "middle", "strength": "100"]), usual = brightest(["text": "Dotbelt", "where": "middle"])
+    let faint = brightest(["text": "Dotbelt", "where": "middle", "strength": "20"])
     print("     white letters on black: \(solid ?? 0) of 255 at 100%, \(usual ?? 0) at 50%, \(faint ?? 0) at 20%")
     check(solid == 255 && usual.map { abs($0 - 128) <= 3 } == true && faint.map { abs($0 - 51) <= 3 } == true, "the strength is how solid the letters are: pure white at 100%, half at 50%, a fifth at 20%")
-    if let file = run(tool, [white], ["text": "Dotkit", "where": "middle", "strength": "100"]).first?.file, let now = Pixels(file) {
+    if let file = run(tool, [white], ["text": "Dotbelt", "where": "middle", "strength": "100"]).first?.file, let now = Pixels(file) {
         let darkest = reds(now).least, dark = (0..<now.width * now.height).filter { now.bytes[$0 * 4] < 128 }.count
         let box = Pixels(white).map { change(from: $0, to: now) } ?? Change()
         print("     on white: the edge is as dark as \(darkest) of 255, over \(dark) pixels of a box \(box.width) by \(box.height)")
@@ -875,34 +875,34 @@ private func checkWatermark() {
 
     // The file stays what it was.
     let sideways = Fixture.photo("mark-turned.jpg", gps: true, turn: 6)
-    if let file = run(tool, [sideways], ["text": "Dotkit", "strength": "100"]).first?.file, let was = Pixels(sideways), let now = Pixels(file, upright: false) {
+    if let file = run(tool, [sideways], ["text": "Dotbelt", "strength": "100"]).first?.file, let was = Pixels(sideways), let now = Pixels(file, upright: false) {
         let strong = change(from: was, to: now, over: 90)
         print("     on a JPEG taken sideways: strong changes in a box from \(strong.left), \(strong.top) to \(strong.right), \(strong.bottom) of 1200 by 1600")
-        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotkit", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
+        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotbelt", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
         check(strong.count > 2000 && strong.left > 700 && strong.top > 1400, "and is marked in the bottom right corner as it is shown")
     } else {
         check(false, "a photo taken sideways can be watermarked")
     }
-    if let file = run(tool, [deep("mark-deep.png")], ["text": "Dotkit"]).first?.file {
+    if let file = run(tool, [deep("mark-deep.png")], ["text": "Dotbelt"]).first?.file {
         let depth = details(file)[kCGImagePropertyDepth] as? Int, colour = details(file)[kCGImagePropertyProfileName] as? String
         check(size(of: file) == "400x300" && depth == 16 && colour?.contains("P3") == true, "a picture with deep, wide colour keeps it")
     } else {
         check(false, "a picture with deep, wide colour can be watermarked")
     }
-    let grey = run(tool, [greyed("mark-grey.png")], ["text": "Dotkit", "strength": "100"]).first?.file
+    let grey = run(tool, [greyed("mark-grey.png")], ["text": "Dotbelt", "strength": "100"]).first?.file
     check(grey.map { details($0)[kCGImagePropertyColorModel] as? String == "Gray" } == true && grey.flatMap { Pixels($0) }.map { reds($0).most == 255 } == true, "a black and white picture stays black and white, with white letters on it")
-    let clear = run(tool, [Fixture.photo("mark-clear.png", width: 800, height: 600, kind: .png, alpha: true)], ["text": "Dotkit", "where": "middle"]).first?.file
+    let clear = run(tool, [Fixture.photo("mark-clear.png", width: 800, height: 600, kind: .png, alpha: true)], ["text": "Dotbelt", "where": "middle"]).first?.file
     check(clear.map { kind($0) == .png } == true && clear.flatMap { Pixels($0) }.map { $0[2, 2][3] == 0 && $0[400, 100][3] == 255 } == true, "a see-through PNG stays see-through")
     for (name, type) in [("mark-b.heic", UTType.heic), ("mark-b.tiff", .tiff)] {
-        let made = run(tool, [Fixture.photo(name, width: 800, height: 600, kind: type)], ["text": "Dotkit"]).first?.file
+        let made = run(tool, [Fixture.photo(name, width: 800, height: 600, kind: type)], ["text": "Dotbelt"]).first?.file
         check(made.map { kind($0) == type && size(of: $0) == "800x600" } == true, "\(type.preferredFilenameExtension?.uppercased() ?? "") stays \(type.preferredFilenameExtension?.uppercased() ?? "")")
     }
 
     let empty = run(tool, [photo]).first, blank = run(tool, [photo], ["text": "   "]).first
     print("     with no words: \(empty?.note ?? "")")
     check(empty?.failed == true && empty?.file == nil && empty?.note == "Type the words for the watermark first." && blank?.failed == true, "no words, or nothing but spaces, is a plain failure")
-    check(run(tool, [Fixture.text("mark-not.png", "hello")], ["text": "Dotkit"]).first?.failed == true, "a file that is not a picture fails")
-    check(sameAtOnce(tool, several("mark-many"), ["text": "Dotkit", "where": "tiled"]), "a dozen pictures watermarked at once come out the same as each done alone")
+    check(run(tool, [Fixture.text("mark-not.png", "hello")], ["text": "Dotbelt"]).first?.failed == true, "a file that is not a picture fails")
+    check(sameAtOnce(tool, several("mark-many"), ["text": "Dotbelt", "where": "tiled"]), "a dozen pictures watermarked at once come out the same as each done alone")
     check(before != nil && (try? Data(contentsOf: photo)) == before, "the original is unchanged")
 }
 
@@ -1119,7 +1119,7 @@ private func checkBlurFaces() {
     let sideways = Fixture.photo("faces-turned.jpg", gps: true, turn: 6)
     let spot = CGRect(x: 800, y: 1200, width: 200, height: 200)
     if let file = run(BlurFaces(finder: { _ in [spot] }), [sideways], ["style": "block"]).first?.file, let turned = Pixels(sideways), let now = Pixels(file, upright: false) {
-        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotkit", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
+        check(kind(file) == .jpeg && now.width == 1200 && now.height == 1600 && turn(file) == 1 && place(file) == 51.5007 && camera(file) == "Dotbelt", "a photo taken sideways stays a JPEG, comes out upright and keeps its place and camera")
         let dark = now[900, 1300].prefix(3).max() ?? 255, far = [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9)].map { now.patch($0.0, $0.1).apart(from: turned.patch($0.0, $0.1)) }.max() ?? 255
         check(dark <= 8 && far <= 6, "with the face hidden where it is in the photo as shown, and the rest as it was")
     } else {
@@ -1831,7 +1831,7 @@ private func checkRedaction() {
     }
     let sideways = Fixture.photo("redact-turned.jpg", gps: true, turn: 6)
     let savedTurned: ()? = try? Redaction.save([CGRect(x: 800, y: 1200, width: 200, height: 200)], of: sideways, to: turnedCopy, style: "block", workroom: room)
-    check(savedTurned != nil && kind(turnedCopy) == .jpeg && turn(turnedCopy) == 1 && place(turnedCopy) == 51.5007 && camera(turnedCopy) == "Dotkit" && Pixels(turnedCopy, upright: false).map { $0.width == 1200 && $0.height == 1600 && $0[900, 1300].prefix(3).allSatisfy { $0 < 12 } } == true, "boxes are measured on a photo as it is shown: one taken sideways comes out upright with the right part hidden, and keeps its place and camera")
+    check(savedTurned != nil && kind(turnedCopy) == .jpeg && turn(turnedCopy) == 1 && place(turnedCopy) == 51.5007 && camera(turnedCopy) == "Dotbelt" && Pixels(turnedCopy, upright: false).map { $0.width == 1200 && $0.height == 1600 && $0[900, 1300].prefix(3).allSatisfy { $0 < 12 } } == true, "boxes are measured on a photo as it is shown: one taken sideways comes out upright with the right part hidden, and keeps its place and camera")
     func refusal(_ work: () throws -> Void) -> String {
         do { try work() } catch { return error.localizedDescription }
         return "saved"

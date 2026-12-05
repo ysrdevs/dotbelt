@@ -148,7 +148,7 @@ private func macApp(_ name: String, names: String?, sizes: [(points: Int, detail
     try? FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
     try? FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
     try? Data("only words\n".utf8).write(to: app.appendingPathComponent("Contents/MacOS/\(name)"))
-    var about: [String: Any] = ["CFBundleName": name, "CFBundleIdentifier": "check.dotkit.\(name.replacingOccurrences(of: " ", with: "-"))", "CFBundlePackageType": "APPL"]
+    var about: [String: Any] = ["CFBundleName": name, "CFBundleIdentifier": "check.dotbelt.\(name.replacingOccurrences(of: " ", with: "-"))", "CFBundlePackageType": "APPL"]
     if let names { about["CFBundleIconFile"] = names }
     (about as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true)
     guard !sizes.isEmpty, let names else { return app }

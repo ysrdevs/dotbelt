@@ -140,7 +140,7 @@ func checkDeveloper() {
         check(marked(binary, .quiet) == ["These 8 bytes are not text, so they are shown as hex."], "with a note, marked quiet")
         check(Base64.dump(Data(0...40)).components(separatedBy: "\n").last == "00000020  20 21 22 23 24 25 26 27  28                       | !\"#$%&'(|", "the hex dump counts in sixteens and lines up a short last row")
         check(encode("").text.isEmpty && decode("  \n ").text.isEmpty && !decode("").failed, "nothing in gives nothing out")
-        let long = String(repeating: "Dotkit çà et là \u{1F600} ", count: 45_000)
+        let long = String(repeating: "Dotbelt çà et là \u{1F600} ", count: 45_000)
         var back = ""
         let took = seconds { back = decode(encode(long, ["wrap": "yes", "url": "yes"]).text).text }
         print("     \(Bytes.text(Int64(long.utf8.count))) encoded and decoded in \(String(format: "%.2f", took)) s")
@@ -406,7 +406,7 @@ func checkDeveloper() {
         let post = clean("https://x.com/LeBale_V45/status/2122130356706935164?a=4nZ_a0Myd-L8gS4qzEs&s=20")
         check(post.text == "https://x.com/LeBale_V45/status/2122130356706935164" && post.status == "1 LINK · 2 TRACKERS REMOVED", "a post on X is cut back to the post alone, with names nobody has listed gone too")
         check(clean("https://twitter.com/i/web/status/123456?ref_src=twsrc%5Etfw&whatever=1").text == "https://twitter.com/i/web/status/123456" && clean("https://mobile.twitter.com/someone/status/42?s=46&t=abc#m").text == "https://mobile.twitter.com/someone/status/42#m", "on twitter.com and its mobile site as well, keeping what follows a hash sign")
-        check(clean("https://x.com/someone?lang=en&s=20").text == "https://x.com/someone?lang=en" && clean("https://x.com/search?q=dotkit&src=typed_query&f=live").text == "https://x.com/search?q=dotkit&src=typed_query&f=live", "a profile or a search on X keeps what it needs")
+        check(clean("https://x.com/someone?lang=en&s=20").text == "https://x.com/someone?lang=en" && clean("https://x.com/search?q=dotbelt&src=typed_query&f=live").text == "https://x.com/search?q=dotbelt&src=typed_query&f=live", "a profile or a search on X keeps what it needs")
         check(clean("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=2&t=42s&ab_channel=Someone&pp=ygUE&feature=shared").text == "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=2&t=42s" && clean("https://www.youtube.com/shorts/abcDEF12345?feature=share&si=x").text == "https://www.youtube.com/shorts/abcDEF12345", "a YouTube video keeps the video, the list and the time, and nothing else")
         check(clean("https://www.instagram.com/reel/C1a2b3c4d5e/?igsh=MXg5&utm_source=ig_web_copy_link").text == "https://www.instagram.com/reel/C1a2b3c4d5e/" && clean("https://www.instagram.com/p/C1a2b3/?img_index=3&hl=en").text == "https://www.instagram.com/p/C1a2b3/?img_index=3", "an Instagram post keeps only which picture of it is meant")
         check(clean("https://www.tiktok.com/@someone/video/7300000000000000000?is_from_webapp=1&sender_device=pc&web_id=7&q=x").text == "https://www.tiktok.com/@someone/video/7300000000000000000" && clean("https://www.reddit.com/r/mac/comments/1abcde/a_title/?share_id=abc&utm_name=iossmf&context=3").text == "https://www.reddit.com/r/mac/comments/1abcde/a_title/?context=3" && clean("https://open.spotify.com/episode/4uLU6hMC?si=01ab&t=95&nd=1&dlsi=x").text == "https://open.spotify.com/episode/4uLU6hMC?t=95", "TikTok, Reddit and Spotify links are cut back the same way")
@@ -536,7 +536,7 @@ func checkDeveloper() {
         check(decode("é%zz").text.contains("position 2") && decode("%4").failed && decode("ok%").failed, "so are %zz, and a % too near the end")
         check(decode("%C3").failed && decode("%C3").status == "NOT TEXT" && decode("%FF%FE").failed, "codes that do not spell UTF-8 text are a plain failure")
         check(encode("").text.isEmpty && decode("").text.isEmpty && !decode("").failed, "nothing in gives nothing out")
-        let long = String(repeating: "Dotkit çà & là? \u{1F600} 100% / done\r\n", count: 30_000)
+        let long = String(repeating: "Dotbelt çà & là? \u{1F600} 100% / done\r\n", count: 30_000)
         var back = ""
         let took = seconds { back = decode(encode(long).text).text }
         print("     \(Bytes.text(Int64(long.utf8.count))) encoded and decoded in \(String(format: "%.2f", took)) s")
@@ -833,7 +833,7 @@ private func checkPlistJSON() {
     let list = top + """
     <dict>
     \t<key>Zeta</key>
-    \t<string>Dotkit &amp; Co &lt;3 caf&#233; \u{1F600}</string>
+    \t<string>Dotbelt &amp; Co &lt;3 caf&#233; \u{1F600}</string>
     \t<key>alpha</key>
     \t<integer>42</integer>
     \t<key>Price</key>
@@ -874,7 +874,7 @@ private func checkPlistJSON() {
     print("     " + json.text.replacingOccurrences(of: "\n", with: "\n     "))
     check(json.text == """
     {
-      "Zeta": "Dotkit & Co <3 café \u{1F600}",
+      "Zeta": "Dotbelt & Co <3 café \u{1F600}",
       "alpha": 42,
       "Price": 3.50,
       "Whole": 7.0,
@@ -1427,7 +1427,7 @@ private func checkYAMLJSON() {
     # A sample of most of YAML
     %YAML 1.2
     ---
-    name: Dotkit   # the app
+    name: Dotbelt   # the app
     version: 1.20
     count: 007
     big: 12345678901234567890
@@ -1506,7 +1506,7 @@ private func checkYAMLJSON() {
     check(read.text == #"""
     [
       {
-        "name": "Dotkit",
+        "name": "Dotbelt",
         "version": 1.20,
         "count": 7,
         "big": 12345678901234567890,
@@ -1689,12 +1689,12 @@ private func checkYAMLJSON() {
     }
 
     let source = #"""
-    {"name":"Dotkit","n":1.20,"big":12345678901234567890,"e":1E+5,"t":true,"f":false,"z":null,"empty":"","words":["yes","No","on","~","null","true","123","1.5","0x1F","1e3",".5","-","- x","a: b","a #b","#c","*x","&y","!z","|","> q","@h","`t","%p","[x","{y","x]","'s","\"d","a,b","x:y","x:","2026-11-15","12:30","1_000","0b101","é \#u{1F600}"," lead","trail ","tab\there","---","...","<<","=","plain words","-x","?y",":z","a\\b"],"multi":"line one\nline two\n","strip":"a\nb","keep":"a\n\n\n","lead":"  spaced first\nsecond","trailsp":"a \nb","crlf":"a\r\nb","blank":"\n\n","nested":{"list":[1,[2,[3,[]]],{"k":{}},{"a":1,"b":[true,null]}],"key: odd":1,"":2,"123":3,"true":4,"multi\nkey":5},"deep":[[["x"]]],"objs":[{"a":1,"b":2},{"c":{"d":"text\nblock\n"}}]}
+    {"name":"Dotbelt","n":1.20,"big":12345678901234567890,"e":1E+5,"t":true,"f":false,"z":null,"empty":"","words":["yes","No","on","~","null","true","123","1.5","0x1F","1e3",".5","-","- x","a: b","a #b","#c","*x","&y","!z","|","> q","@h","`t","%p","[x","{y","x]","'s","\"d","a,b","x:y","x:","2026-11-15","12:30","1_000","0b101","é \#u{1F600}"," lead","trail ","tab\there","---","...","<<","=","plain words","-x","?y",":z","a\\b"],"multi":"line one\nline two\n","strip":"a\nb","keep":"a\n\n\n","lead":"  spaced first\nsecond","trailsp":"a \nb","crlf":"a\r\nb","blank":"\n\n","nested":{"list":[1,[2,[3,[]]],{"k":{}},{"a":1,"b":[true,null]}],"key: odd":1,"":2,"123":3,"true":4,"multi\nkey":5},"deep":[[["x"]]],"objs":[{"a":1,"b":2},{"c":{"d":"text\nblock\n"}}]}
     """#
     let written = toYAML(source)
     print("     " + written.text.replacingOccurrences(of: "\n", with: "\n     "))
     check(written.text == #"""
-    name: Dotkit
+    name: Dotbelt
     "n": 1.20
     big: 12345678901234567890
     e: 1E+5

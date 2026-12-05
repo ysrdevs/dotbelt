@@ -1,12 +1,12 @@
-// Works out the dots of every tool's icon and writes them into Dotkit/Core/Kit/DotIcons.swift, so that
+// Works out the dots of every tool's icon and writes them into Dotbelt/Core/Kit/DotIcons.swift, so that
 // the app need not draw each symbol when it opens, and an icon looks the same on every version of macOS.
 // Run it after adding a tool or changing a tool's symbol; the checks say when it is needed.
 //
-//   swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/bake/main.swift -o /tmp/dotkit-bake && /tmp/dotkit-bake
+//   swiftc -O -j16 $(find Dotbelt/Core -name '*.swift') Tools/bake/main.swift -o /tmp/dotbelt-bake && /tmp/dotbelt-bake
 
 import AppKit
 
-let place = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Dotkit/Core/Kit/DotIcons.swift")
+let place = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Dotbelt/Core/Kit/DotIcons.swift")
 var lines: [String] = []
 var missing: [String] = []
 for name in Set(Catalog.all.map(\.info.symbol)).sorted() {

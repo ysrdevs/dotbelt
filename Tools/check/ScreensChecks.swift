@@ -821,7 +821,7 @@ private func checkDisks() {
         && Disks.program(1) == "launchd", "a disk that will not go is explained in plain words, with the name of the program using it when macOS gives one")
 
     // A disk of the checks' own.
-    guard let disk = CheckDisk("Dotkit Check Disk") else {
+    guard let disk = CheckDisk("Dotbelt Check Disk") else {
         check(false, "a small disk image is made and joined on for the checks")
         return
     }
@@ -841,7 +841,7 @@ private func checkDisks() {
         return
     }
     print("     \(found.name): \(found.title), \(found.format), \(Bytes.text(found.total)), \(Bytes.text(found.used)) used")
-    check(found.name == "Dotkit Check Disk" && found.kind == .image && found.title == "Disk image" && found.format == "Mac OS Extended" && found.total > 7_000_000 && found.total <= 8_388_608
+    check(found.name == "Dotbelt Check Disk" && found.kind == .image && found.title == "Disk image" && found.format == "Mac OS Extended" && found.total > 7_000_000 && found.total <= 8_388_608
         && found.free > 0 && found.free < found.total && found.full > 0 && found.full < 0.2 && found.maker.isEmpty,
         "a disk image is listed as one, with its name, its layout, its size and how full it is")
     check(!Disks.list().contains { real($0.url) == real(disk.place) } && !all.contains { real($0.url) == real(disk.place) }, "it is left out of the usual list, as everything the Finder hides is")
@@ -854,7 +854,7 @@ private func checkDisks() {
     let held = try? FileHandle(forReadingFrom: cargo)
     let refusal = eject(found) ?? ""
     print("     \(refusal)")
-    check(held != nil && refusal.hasPrefix("Dotkit Check Disk is in use by \(me)") && Disks.isMounted(disk.place) && cargo.bytes == 3_000_000 && disk.listed != nil,
+    check(held != nil && refusal.hasPrefix("Dotbelt Check Disk is in use by \(me)") && Disks.isMounted(disk.place) && cargo.bytes == 3_000_000 && disk.listed != nil,
           "while a file on it is held open it will not eject: the reason names the program holding it, and the disk and the file stay")
     let stuck = ejectAll([found])
     check(stuck?.count == 1 && stuck?.first?.disk == found && stuck?.first?.reason == refusal && Disks.isMounted(disk.place), "Eject All gives it back as one that would not go, with the same reason")
@@ -863,7 +863,7 @@ private func checkDisks() {
     try? held?.close()
     check(eject(found) == nil && !Disks.isMounted(disk.place) && disk.listed == nil && !files.fileExists(atPath: cargo.path) && !disk.attached,
           "once the file is closed it ejects: nothing is joined on there any more, it is out of the list, and macOS has let go of the image itself")
-    check(eject(found) == "Dotkit Check Disk is no longer connected." && ejectAll([found])?.isEmpty == true, "ejecting what has already gone says it is no longer connected, and Eject All counts it as gone")
+    check(eject(found) == "Dotbelt Check Disk is no longer connected." && ejectAll([found])?.isEmpty == true, "ejecting what has already gone says it is no longer connected, and Eject All counts it as gone")
     check(Disks.list().map(\.url) == shown.map(\.url), "every disk the Finder shows is still there, as before")
 
     // Eject All with something to do.
@@ -903,7 +903,7 @@ private func checkDiskSpeed() {
     })
     print(String(format: "     %@ on the scratch folder: written at %.0f MB a second, read at %.0f MB a second", Bytes.text(bytes), reading?.write ?? 0, reading?.read ?? 0))
     check(reading.map { $0.write > 1 && $0.write < 100_000 && $0.read > 1 && $0.read < 100_000 } == true, "a 48 MB file is written and read back, and both speeds are sensible")
-    check(during.count == 2 && during[0].hasPrefix(".Dotkit Speed Test ") && during[1] == "keep.txt" && size == bytes, "while it runs the file sits in a hidden folder there, at its full size")
+    check(during.count == 2 && during[0].hasPrefix(".Dotbelt Speed Test ") && during[1] == "keep.txt" && size == bytes, "while it runs the file sits in a hidden folder there, at its full size")
     check(inside(folder) == ["keep.txt"] && (try? String(contentsOf: folder.appendingPathComponent("keep.txt"), encoding: .utf8)) == "keep", "afterwards the file and its folder are gone, and what was in the folder already is untouched")
     // The same measure on a file written the ordinary way, to show that it can tell.
     let usual = folder.appendingPathComponent("usual.bin")
@@ -942,13 +942,13 @@ private func checkDiskSpeed() {
     }
 
     // A disk of eight megabytes: too small for sixteen, large enough for four.
-    if let disk = CheckDisk("Dotkit Speed Disk") {
+    if let disk = CheckDisk("Dotbelt Speed Disk") {
         defer { disk.detach() }
         func clean() -> Bool { !inside(disk.place).contains { $0.hasPrefix(DiskSpeed.folderName) } }
         let before = disk.listed?.free ?? 0
         let words = refusal(disk.place, 16_000_000)
         print("     \(words)")
-        check(words.hasPrefix("There is not enough room on Dotkit Speed Disk for this test. It needs 16 MB and ") && clean() && disk.listed?.free == before, "a 16 MB test on an 8 MB disk is refused, and nothing is written to it")
+        check(words.hasPrefix("There is not enough room on Dotbelt Speed Disk for this test. It needs 16 MB and ") && clean() && disk.listed?.free == before, "a 16 MB test on an 8 MB disk is refused, and nothing is written to it")
         var most: Int64 = 0
         let small = try? DiskSpeed.run(in: disk.place, bytes: 4_000_000, progress: { _ in most = max(most, before - (disk.listed?.free ?? before)) })
         print(String(format: "     4 MB on the disk image: written at %.0f MB a second, read at %.0f MB a second", small?.write ?? 0, small?.read ?? 0))
@@ -964,7 +964,7 @@ private func checkDiskSpeed() {
     try? files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
     let barred = refusal(locked, 8_000_000)
     try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
-    check(barred == "Dotkit may not write in speed-locked. Choose another folder." && inside(locked).isEmpty
+    check(barred == "Dotbelt may not write in speed-locked. Choose another folder." && inside(locked).isEmpty
         && refusal(folder.appendingPathComponent("keep.txt"), 8_000_000) == "keep.txt is not a folder." && refusal(scratch.appendingPathComponent("nowhere"), 8_000_000) == "nowhere is not a folder."
         && inside(folder) == ["keep.txt"], "a folder that may not be written in, a file, and a folder that is not there are each refused in plain words")
     // What a test left behind when the app was quit under it is cleared away by the next one there.

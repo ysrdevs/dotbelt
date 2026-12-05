@@ -1410,7 +1410,7 @@ private func checkDocumentsToPDF() {
     let rtfd = folder.appendingPathComponent("rich.rtfd")
     try? rich.fileWrapper(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]).write(to: rtfd, options: .atomic, originalContentsURL: nil)
     let plain = Fixture.text("documents/notes.txt", "Plain text, line one.\n\nName      Count\nApples        3\n\nGr\u{FC}\u{DF}e, caf\u{E9}, \u{3053}\u{3093}\u{306B}\u{3061}\u{306F}.\n")
-    let markdown = Fixture.text("documents/readme.md", "# Title here\n\nA paragraph with **bold words** and *italic words* and a [link](https://example.com/).\n\n- First item\n- Second item\n\n1. Step one\n2. Step two\n\n| Name | Count |\n|------|------:|\n| Apples | 3 |\n\n![Green](green.png)\n\n![Far away](http://dotkit.invalid/far.png)\n\nThe last words.\n")
+    let markdown = Fixture.text("documents/readme.md", "# Title here\n\nA paragraph with **bold words** and *italic words* and a [link](https://example.com/).\n\n- First item\n- Second item\n\n1. Step one\n2. Step two\n\n| Name | Count |\n|------|------:|\n| Apples | 3 |\n\n![Green](green.png)\n\n![Far away](http://dotbelt.invalid/far.png)\n\nThe last words.\n")
     // A web page whose far-away parts are on a site on this Mac, which keeps a list of what it is asked for.
     let site = LocalSite()
     let far = "http://127.0.0.1:\(site?.port ?? 9)"
@@ -1966,7 +1966,7 @@ private func everything(_ folder: URL?) -> [String] {
 
 /// What the tools have left in the Mac's folder for temporary files.
 private func leftovers() -> [String] {
-    everything(FileManager.default.temporaryDirectory).filter { $0.hasPrefix("Dotkit-") }
+    everything(FileManager.default.temporaryDirectory).filter { $0.hasPrefix("Dotbelt-") }
 }
 
 /// The words under each web link on a page of a PDF, as "words>address".
@@ -2589,7 +2589,7 @@ private func confidential(_ name: String) -> URL {
         tight("BT /F1 30 Tf 130 500 Td (Keller signed here) Tj ET"),
         Data("<< /Type /Annot /Subtype /Link /Rect [100 560 300 590] /Border [0 0 0] /Dest [6 0 R /Fit] >>".utf8),
         Data("<< /Type /Annot /Subtype /Link /Rect [100 500 300 540] /Border [0 0 0] /A << /S /URI /URI (mailto:maria@example.com) >> >>".utf8),
-        Data("<< /Type /Annot /Subtype /Link /Rect [100 450 300 480] /Border [0 0 0] /A << /S /URI /URI (https://dotkit.test/) >> >>".utf8),
+        Data("<< /Type /Annot /Subtype /Link /Rect [100 450 300 480] /Border [0 0 0] /A << /S /URI /URI (https://dotbelt.test/) >> >>".utf8),
         Data("<< /Type /Annot /Subtype /Widget /FT /Tx /T (client) /V (Maria Keller) /Rect [100 400 300 424] /F 4 /P 4 0 R /DA (/Helv 12 Tf 0 g) /AP << /N 22 0 R >> >>".utf8),
         Data("<< /Type /Annot /Subtype /Text /Rect [400 560 420 580] /Contents (Ask Keller about this) /F 4 >>".utf8),
         Data("<< /Type /Outlines /First 16 0 R /Last 17 0 R /Count 2 >>".utf8),
@@ -2759,7 +2759,7 @@ private func checkRedactPDF() {
 
     // Notes, form fields, links, the outline and the details.
     let attributes = document?.documentAttributes ?? [:]
-    check(ties(file) == #"["p1 link to page 3", "p1 link to https://dotkit.test/", "p1 field city=Lisbon", "p2 Text A plain note"] ["████ account>1", "Summary>3"] Report for ████"#, "the note, the form field and the link that held it are gone, the rest stay, and it is struck from the outline and the title: \(ties(file))")
+    check(ties(file) == #"["p1 link to page 3", "p1 link to https://dotbelt.test/", "p1 field city=Lisbon", "p2 Text A plain note"] ["████ account>1", "Summary>3"] Report for ████"#, "the note, the form field and the link that held it are gone, the rest stay, and it is struck from the outline and the title: \(ties(file))")
     check(attributes[PDFDocumentAttribute.authorAttribute] as? String == "████" && attributes[PDFDocumentAttribute.subjectAttribute] as? String == "Quarterly figures" && attributes[PDFDocumentAttribute.creationDateAttribute] != nil, "and from the author, while the subject and the date are as they were")
 
     // The boxes, and what is left of the pages they are on.

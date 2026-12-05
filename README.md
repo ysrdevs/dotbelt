@@ -1,4 +1,4 @@
-# Dotkit
+# Dotbelt
 
 99 small tools for the Mac in one app. Free and open source.
 
@@ -9,7 +9,7 @@
 ![Keyboard Test](docs/keyboard-test.png)
 
 - Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key. One tool uses the internet, and only to load the page you ask for: Web Page to PDF.
-- Your originals are not changed. New files go into a folder you choose (`Downloads/Dotkit` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
+- Your originals are not changed. New files go into a folder you choose (`Downloads/Dotbelt` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
 - Nothing is downloaded or installed when you use it. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
 Needs macOS 14 or later, on a Mac with Apple silicon.
@@ -36,37 +36,37 @@ Translate, Summarize and Ask a Document use the language models that come with m
 
 Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop them anywhere on the first page and pick from the tools that take them. Return opens the first match, Esc goes back, and ⌘1 to ⌘8 switch shelves. A tool keeps your files and settings while you use another, works on several files at once, and shows each result as soon as that file is done.
 
-Press ⌃⌥Space anywhere to bring Dotkit up, type a tool's name and press Return. Dotkit also sits in the menu bar, where its icon lists the tools you used last and takes files dropped on it. The shortcut, the menu bar icon and opening at login are in Settings (⌘,).
+Press ⌃⌥Space anywhere to bring Dotbelt up, type a tool's name and press Return. Dotbelt also sits in the menu bar, where its icon lists the tools you used last and takes files dropped on it. The shortcut, the menu bar icon and opening at login are in Settings (⌘,).
 
 ### From Terminal
 
 The app's own program is also a command. 77 of the tools work this way:
 
 ```bash
-/Applications/Dotkit.app/Contents/MacOS/Dotkit list
+/Applications/Dotbelt.app/Contents/MacOS/Dotbelt list
 ```
 
 ```bash
-/Applications/Dotkit.app/Contents/MacOS/Dotkit help compress-images
+/Applications/Dotbelt.app/Contents/MacOS/Dotbelt help compress-images
 ```
 
 ```bash
-/Applications/Dotkit.app/Contents/MacOS/Dotkit compress-images --quality=small --into ~/Desktop photo.jpg
+/Applications/Dotbelt.app/Contents/MacOS/Dotbelt compress-images --quality=small --into ~/Desktop photo.jpg
 ```
 
 ```bash
-echo '*/15 9-17 * * 1-5' | /Applications/Dotkit.app/Contents/MacOS/Dotkit cron-explainer
+echo '*/15 9-17 * * 1-5' | /Applications/Dotbelt.app/Contents/MacOS/Dotbelt cron-explainer
 ```
 
 ### From AI apps
 
-Dotkit can serve the same 77 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
+Dotbelt can serve the same 77 tools to apps that speak the Model Context Protocol, such as Claude, Cursor and VS Code. Add this to the app's MCP settings:
 
 ```json
 {
   "mcpServers": {
-    "dotkit": {
-      "command": "/Applications/Dotkit.app/Contents/MacOS/Dotkit",
+    "dotbelt": {
+      "command": "/Applications/Dotbelt.app/Contents/MacOS/Dotbelt",
       "args": ["mcp"]
     }
   }
@@ -87,7 +87,7 @@ Then ask in plain words: "compress the videos on my Desktop", "merge these PDFs"
 Xcode 26 or later.
 
 ```bash
-xcodebuild -project Dotkit.xcodeproj -scheme Dotkit -configuration Release build
+xcodebuild -project Dotbelt.xcodeproj -scheme Dotbelt -configuration Release build
 ```
 
 To make the signed, notarized install image (needs a Developer ID certificate and a saved notarytool profile; the script says how):
@@ -105,28 +105,28 @@ Vendor/build.sh build/codecs
 ```
 
 ```bash
-swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
+swiftc -O -j16 $(find Dotbelt/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotbelt-check && /tmp/dotbelt-check /tmp/dotbelt-check-files
 ```
 
 The first command builds the MP3 and WebP libraries where the checks look for them. Without it everything else is still checked, and the run says those two were not.
 
-The app can also take a picture of itself with a tool open and files in it. The switches are listed in `Dotkit/App/AppDelegate.swift`.
+The app can also take a picture of itself with a tool open and files in it. The switches are listed in `Dotbelt/App/AppDelegate.swift`.
 
 ## Adding a tool
 
 A tool is one file. It says what it is called, what it takes and what settings it has, and has one function that does the work. The window, the command and the AI server all read that.
 
-1. Write the file in the right folder of `Dotkit/Core`. `Images/CompressImages.swift` is a short example for files, `Developer/JSONFormatter.swift` for text.
+1. Write the file in the right folder of `Dotbelt/Core`. `Images/CompressImages.swift` is a short example for files, `Developer/JSONFormatter.swift` for text.
 2. Add it to that folder's shelf file.
 3. Add checks for it in `Tools/check`.
-4. Work out its icon: `swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/bake/main.swift -o /tmp/dotkit-bake && /tmp/dotkit-bake`
+4. Work out its icon: `swiftc -O -j16 $(find Dotbelt/Core -name '*.swift') Tools/bake/main.swift -o /tmp/dotbelt-bake && /tmp/dotbelt-bake`
 
 ## Where things are
 
-- `Dotkit/Core/Kit`: what a tool is (`Tool.swift`), and how the dots are drawn (`DotArt.swift`, `DotFont.swift`)
-- `Dotkit/Core/<shelf>`: the tools
-- `Dotkit/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
-- `Dotkit/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
+- `Dotbelt/Core/Kit`: what a tool is (`Tool.swift`), and how the dots are drawn (`DotArt.swift`, `DotFont.swift`)
+- `Dotbelt/Core/<shelf>`: the tools
+- `Dotbelt/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
+- `Dotbelt/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
 - `Tools`: checks, a sheet of every icon, the icon bake, the app icon and packaging
 - `Vendor`: the sources of LAME and libwebp, unchanged, and the script that builds them
 
@@ -141,9 +141,9 @@ A tool is one file. It says what it is called, what it takes and what settings i
 
 ## Licence
 
-Dotkit is MIT. See `LICENSE`.
+Dotbelt is MIT. See `LICENSE`.
 
 Two libraries come inside the app, each under its own licence, with their sources in `Vendor`:
 
-- LAME 3.100, which writes MP3: LGPL. It is a separate library in the app, `libmp3lame.dylib`, so you can put your own build in its place (sign the app again afterwards: `codesign --force --deep -s - Dotkit.app`).
+- LAME 3.100, which writes MP3: LGPL. It is a separate library in the app, `libmp3lame.dylib`, so you can put your own build in its place (sign the app again afterwards: `codesign --force --deep -s - Dotbelt.app`).
 - libwebp 1.6.0, which writes WebP: BSD.

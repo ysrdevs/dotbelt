@@ -1,7 +1,7 @@
 // Draws the background of the window that opens when the install image is opened, in the app's dots.
 //
-//   swiftc -O Dotkit/Core/Kit/*.swift Tools/package/background/main.swift -o /tmp/dotkit-background
-//   /tmp/dotkit-background <folder> [--preview /absolute/path/to/Dotkit.app]
+//   swiftc -O Dotbelt/Core/Kit/*.swift Tools/package/background/main.swift -o /tmp/dotbelt-background
+//   /tmp/dotbelt-background <folder> [--preview /absolute/path/to/Dotbelt.app]
 //
 // Writes background.png and background@2x.png. With --preview it also writes preview-light.png and
 // preview-dark.png: the background with both icons and their names about where Finder puts them.

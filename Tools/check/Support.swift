@@ -21,7 +21,7 @@ func section(_ name: String) {
 }
 
 /// The folder all made-up files and all results go into. Set by main.swift.
-var scratch = URL(fileURLWithPath: "/tmp/dotkit-check")
+var scratch = URL(fileURLWithPath: "/tmp/dotbelt-check")
 private var runs = 0
 
 /// Runs a file tool on `inputs` with its usual settings plus `changes`, into a fresh folder.
@@ -126,7 +126,7 @@ enum Fixture {
                 kCGImagePropertyGPSLatitude: 51.5007, kCGImagePropertyGPSLatitudeRef: "N",
                 kCGImagePropertyGPSLongitude: 0.1246, kCGImagePropertyGPSLongitudeRef: "W",
             ] as [CFString: Any]
-            properties[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFMake: "Dotkit", kCGImagePropertyTIFFModel: "Check Camera"] as [CFString: Any]
+            properties[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFMake: "Dotbelt", kCGImagePropertyTIFFModel: "Check Camera"] as [CFString: Any]
             properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: "2026:01:02 03:04:05"] as [CFString: Any]
         }
         let target = CGImageDestinationCreateWithURL(url as CFURL, kind.identifier as CFString, 1, nil)!

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds dist/Dotkit-<version>.dmg for other Macs: the app for Apple silicon, signed with Developer ID
+# Builds dist/Dotbelt-<version>.dmg for other Macs: the app for Apple silicon, signed with Developer ID
 # and the hardened runtime, in a laid-out install image, notarized by Apple and stapled.
 #
 # Usage: Tools/package/package.sh [--skip-notarize]
@@ -7,7 +7,7 @@
 # Needs, once per Mac that packages:
 #   - a "Developer ID Application" certificate in the keychain
 #   - notarization credentials saved in the keychain as a notarytool profile. The default name is
-#     "dotkit-notary"; NOTARY_PROFILE=<name>, in the environment or in Tools/package/local.env (which
+#     "dotbelt-notary"; NOTARY_PROFILE=<name>, in the environment or in Tools/package/local.env (which
 #     is not kept in the repository), picks another. To save one on a new Mac:
 #       xcrun notarytool store-credentials <name> --apple-id <your Apple ID> --team-id <team id>
 #     (it asks for an app-specific password from account.apple.com and keeps it in the keychain)
@@ -15,9 +15,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-APP_NAME="Dotkit"
+APP_NAME="Dotbelt"
 [ ! -f "$HERE/local.env" ] || source "$HERE/local.env"
-PROFILE="${NOTARY_PROFILE:-dotkit-notary}"
+PROFILE="${NOTARY_PROFILE:-dotbelt-notary}"
 NOTARIZE=1
 for arg in "$@"; do
   case "$arg" in
@@ -90,7 +90,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 
 echo "▸ building the app (release, Apple silicon)"
-xcodebuild -project "$ROOT/Dotkit.xcodeproj" -scheme Dotkit -configuration Release -destination 'platform=macOS,arch=arm64' \
+xcodebuild -project "$ROOT/Dotbelt.xcodeproj" -scheme Dotbelt -configuration Release -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath "$WORK/derived" build 2>&1 | grep -E "error:|\*\* BUILD" || true
 BUILT="$WORK/derived/Build/Products/Release/$APP_NAME.app"
 [ -x "$BUILT/Contents/MacOS/$APP_NAME" ] || die "the build failed"
@@ -106,7 +106,7 @@ echo "▸ codesign with: $IDENTITY"
 for library in "$APP"/Contents/Frameworks/*.dylib; do
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$library"
 done
-codesign --force --options runtime --timestamp --entitlements "$HERE/Dotkit.entitlements" --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp --entitlements "$HERE/Dotbelt.entitlements" --sign "$IDENTITY" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP" 2>&1 | tail -2
 
 # The signed app must still do its work: load both libraries and run a tool, as a command.
@@ -135,7 +135,7 @@ trap 'hdiutil detach "$MOUNT" -quiet -force 2>/dev/null || true' EXIT
 ditto "$APP" "$MOUNT/$APP_NAME.app"
 ln -s /Applications "$MOUNT/Applications"
 
-swiftc -O -suppress-warnings "$ROOT"/Dotkit/Core/Kit/*.swift "$HERE/background/main.swift" -o "$WORK/background-tool"
+swiftc -O -suppress-warnings "$ROOT"/Dotbelt/Core/Kit/*.swift "$HERE/background/main.swift" -o "$WORK/background-tool"
 "$WORK/background-tool" "$WORK/background" >/dev/null
 tiffutil -cathidpicheck "$WORK/background/background.png" "$WORK/background/background@2x.png" -out "$MOUNT/.background.tiff" >/dev/null 2>&1
 

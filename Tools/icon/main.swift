@@ -1,12 +1,12 @@
 // Draws the app's icon and writes it at every size macOS asks for.
 //
-//   swiftc -O Dotkit/Core/Kit/*.swift Tools/icon/main.swift -o /tmp/dotkit-icon && /tmp/dotkit-icon Dotkit/Assets.xcassets/AppIcon.appiconset
+//   swiftc -O Dotbelt/Core/Kit/*.swift Tools/icon/main.swift -o /tmp/dotbelt-icon && /tmp/dotbelt-icon Dotbelt/Assets.xcassets/AppIcon.appiconset
 
 import AppKit
 import CoreImage
 import UniformTypeIdentifiers
 
-let folder = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Dotkit/Assets.xcassets/AppIcon.appiconset")
+let folder = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Dotbelt/Assets.xcassets/AppIcon.appiconset")
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 

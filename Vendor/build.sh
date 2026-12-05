@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the two encoders macOS does not have, as libraries Dotkit loads when it needs them:
+# Builds the two encoders macOS does not have, as libraries Dotbelt loads when it needs them:
 # LAME, which writes MP3, and libwebp, which writes WebP. Nothing is downloaded: the sources
 # are in this folder, unchanged.
 #
@@ -13,7 +13,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?"say where to put the libraries: Vendor/build.sh <folder>"}
 work=${DERIVED_FILE_DIR:-"$out/.work"}/codecs
-# Dotkit is for Apple silicon; Xcode says so through ARCHS, and by hand it is the default.
+# Dotbelt is for Apple silicon; Xcode says so through ARCHS, and by hand it is the default.
 archs=${ARCHS:-arm64}
 oldest=${MACOSX_DEPLOYMENT_TARGET:-14.0}
 mkdir -p "$out" "$work"

@@ -1,17 +1,17 @@
 // Runs every tool with no app, on made-up files, and checks what comes out.
 //
 // All of it:
-//   swiftc -O -j16 $(find Dotkit/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotkit-check && /tmp/dotkit-check /tmp/dotkit-check-files
+//   swiftc -O -j16 $(find Dotbelt/Core -name '*.swift') Tools/check/*.swift -o /tmp/dotbelt-check && /tmp/dotbelt-check /tmp/dotbelt-check-files
 //
 // One shelf (here Images), which only needs that shelf's folder to compile:
-//   swiftc -O -D ONLY_IMAGES Dotkit/Core/Kit/*.swift Dotkit/Core/Images/*.swift \
-//     Tools/check/Support.swift Tools/check/ImagesChecks.swift Tools/check/main.swift -o /tmp/dotkit-check-images
+//   swiftc -O -D ONLY_IMAGES Dotbelt/Core/Kit/*.swift Dotbelt/Core/Images/*.swift \
+//     Tools/check/Support.swift Tools/check/ImagesChecks.swift Tools/check/main.swift -o /tmp/dotbelt-check-images
 //
 // The folder given is emptied first. Nothing outside it is written, and nothing goes to the Trash.
 
 import Foundation
 
-scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-check-files").absoluteURL
+scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotbelt-check-files").absoluteURL
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
 // The libraries that write MP3 and WebP are looked for in the folder given second, or in build/codecs

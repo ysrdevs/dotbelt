@@ -205,7 +205,7 @@ private func checkUnzip() {
     let marked = home.appendingPathComponent("marked.zip")
     try? files.copyItem(at: zipped, to: marked)
     var mark = URLResourceValues()
-    mark.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String, kLSQuarantineAgentNameKey as String: "Dotkit check"]
+    mark.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String, kLSQuarantineAgentNameKey as String: "Dotbelt check"]
     var subject = marked
     try? subject.setResourceValues(mark)
     if isMarked(marked), let folder = run(tool, [marked]).first?.file {

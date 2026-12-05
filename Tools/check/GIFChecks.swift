@@ -1052,6 +1052,6 @@ private func checkGuess() {
     check(said.hasPrefix("About ") && said.count < 16, "it is said in a few words: \(said)")
     check(tool.forecast([Fixture.text("guess-not.mp4", "not a video")], usual, stopped: { false }) == nil, "nothing is said of a file that is not a video")
     check(VideoToGIF.guess([short, long], usual, stopped: { true }) == nil, "a guess that is no longer wanted stops and says nothing")
-    let left = ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("dotkit-guess-") }
+    let left = ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("dotbelt-guess-") }
     check(left.isEmpty, "and no working files are left behind")
 }

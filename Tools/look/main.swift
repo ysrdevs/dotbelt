@@ -1,15 +1,15 @@
 // Draws the dot pictures the app is made of, with no app running, so they can be looked at: every icon
 // at a few sizes, and the whole dot font.
 //
-//   swiftc -O Dotkit/Core/Kit/*.swift Tools/look/main.swift -o /tmp/dotkit-look && /tmp/dotkit-look /tmp/dotkit-look-out
+//   swiftc -O Dotbelt/Core/Kit/*.swift Tools/look/main.swift -o /tmp/dotbelt-look && /tmp/dotbelt-look /tmp/dotbelt-look-out
 //
 // With the whole of Core and -D WHOLE it also draws the icon of every tool in the app, with its name:
-//   swiftc -O -D WHOLE $(find Dotkit/Core -name '*.swift') Tools/look/main.swift -o /tmp/dotkit-look
+//   swiftc -O -D WHOLE $(find Dotbelt/Core -name '*.swift') Tools/look/main.swift -o /tmp/dotbelt-look
 
 import AppKit
 import UniformTypeIdentifiers
 
-let folder = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotkit-look-out")
+let folder = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotbelt-look-out")
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let scale = 2
 
@@ -69,7 +69,7 @@ for size in [14, 16, 18, 20] {
 
 let lines = [
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789 .,:-+=%/!?'\"()&#_<>×→✓·", "DROP IMAGES HERE", "3 FILES · 48.2 MB",
-    "COMPRESSING 2 OF 5", "SAVED 31.4 MB · 65% SMALLER", "DOTKIT",
+    "COMPRESSING 2 OF 5", "SAVED 31.4 MB · 65% SMALLER", "DOTBELT",
 ]
 save(sheet(900, lines.count * 44 + 20) { context in
     for (index, line) in lines.enumerated() {

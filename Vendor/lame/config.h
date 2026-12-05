@@ -1,4 +1,4 @@
-/* Written by hand for Dotkit, in place of the file LAME's configure script would make.
+/* Written by hand for Dotbelt, in place of the file LAME's configure script would make.
    It says what a Mac has, the same for Apple silicon and Intel, so that LAME can be built
    by Vendor/build.sh without running that script. LAME itself is unchanged. */
 

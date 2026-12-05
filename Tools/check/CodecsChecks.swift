@@ -1,10 +1,10 @@
-// Checks for the two kinds of file macOS cannot write and Dotkit can: WebP, written by libwebp, and
+// Checks for the two kinds of file macOS cannot write and Dotbelt can: WebP, written by libwebp, and
 // MP3, written by LAME. Both come as libraries built from the sources in Vendor. When they have not
 // been built, the checks say so, and check instead that the tools do not offer what they cannot do.
 //
 //   Vendor/build.sh build/codecs
-//   swiftc -O -j16 -D ONLY_CODECS Dotkit/Core/Kit/*.swift Dotkit/Core/Images/*.swift Dotkit/Core/Media/*.swift \
-//     Tools/check/Support.swift Tools/check/CodecsChecks.swift Tools/check/main.swift -o /tmp/dotkit-check-codecs
+//   swiftc -O -j16 -D ONLY_CODECS Dotbelt/Core/Kit/*.swift Dotbelt/Core/Images/*.swift Dotbelt/Core/Media/*.swift \
+//     Tools/check/Support.swift Tools/check/CodecsChecks.swift Tools/check/main.swift -o /tmp/dotbelt-check-codecs
 
 import AVFoundation
 import AudioToolbox
@@ -187,7 +187,7 @@ private func checkWebPDetails() {
     let spot = facts[kCGImagePropertyGPSDictionary] as? [CFString: Any] ?? [:]
     print("     a WebP made from a camera's JPEG is made of: \(parts.map { "\($0.name.trimmingCharacters(in: .whitespaces)) \($0.body.count)" }.joined(separator: ", "))")
     print("     and says: made by \(maker[kCGImagePropertyTIFFMake] ?? "nobody") \(maker[kCGImagePropertyTIFFModel] ?? ""), taken \(shot[kCGImagePropertyExifDateTimeOriginal] ?? "never"), at \(spot[kCGImagePropertyGPSLatitude] ?? "nowhere") \(spot[kCGImagePropertyGPSLatitudeRef] ?? "")")
-    check(maker[kCGImagePropertyTIFFMake] as? String == "Dotkit" && maker[kCGImagePropertyTIFFModel] as? String == "Check Camera"
+    check(maker[kCGImagePropertyTIFFMake] as? String == "Dotbelt" && maker[kCGImagePropertyTIFFModel] as? String == "Check Camera"
         && shot[kCGImagePropertyExifDateTimeOriginal] as? String == "2026:01:02 03:04:05", "a WebP keeps the camera and the date")
     check(abs((spot[kCGImagePropertyGPSLatitude] as? Double ?? 0) - 51.5007) < 0.001 && spot[kCGImagePropertyGPSLongitudeRef] as? String == "W",
           "and where the picture was taken")
@@ -236,7 +236,7 @@ private func checkWebPDetails() {
         && slider?.when?(Settings(["format": "webp", "lossless": "yes"])) == false && slider?.when?(Settings(["format": "webp", "lossless": "no"])) == true,
           "Lossless is offered only for WebP, and puts the quality slider away")
     let both = run(convert, [camera], ["format": "webp", "lossless": "yes"]).first?.file
-    check((pieces(both) ?? []).map(\.name) == ["VP8X", "VP8L", "EXIF"] && (said(both)[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] as? String == "Dotkit",
+    check((pieces(both) ?? []).map(\.name) == ["VP8X", "VP8L", "EXIF"] && (said(both)[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] as? String == "Dotbelt",
           "a lossless WebP keeps the camera's details too")
 
     // Colours wider than an everyday screen's.
@@ -270,7 +270,7 @@ private func checkWebPDetails() {
     if let made {
         let smaller = run(ResizeImages(), [made], ["width": "800"]).first?.file, told = said(smaller)
         let inner = told[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        check((told[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] as? String == "Dotkit"
+        check((told[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] as? String == "Dotbelt"
             && (inner[kCGImagePropertyExifPixelXDimension] as? Int ?? 800) == 800, "a WebP with details that is resized keeps them, and its new size is the one written down")
         let bare = run(RemoveMetadata(), [made]).first?.file
         check(bare != nil && said(bare)[kCGImagePropertyGPSDictionary] == nil && (said(bare)[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] == nil
@@ -315,7 +315,7 @@ private func tagged(_ name: String, title: String, artist: String, cover: Data?)
     return url
 }
 
-/// The details in a sound file, as Dotkit reads them.
+/// The details in a sound file, as Dotbelt reads them.
 private func details(_ url: URL?) -> SongDetails {
     guard let url else { return SongDetails() }
     return (try? Wait.on { await SongDetails.read(AVURLAsset(url: url)) }) ?? SongDetails()
@@ -365,7 +365,7 @@ private func labelFLAC(_ plain: URL, as name: String, _ lines: [String]) -> URL?
         if head & 0x80 != 0 { break }
     }
     func four(_ value: Int) -> [UInt8] { (0..<4).map { UInt8((value >> ($0 * 8)) & 0xFF) } }
-    var comments = four(6) + Array("Dotkit".utf8) + four(lines.count)
+    var comments = four(6) + Array("Dotbelt".utf8) + four(lines.count)
     for line in lines { comments += four(line.utf8.count) + Array(line.utf8) }
     blocks.removeAll { $0.kind == 4 }
     guard !blocks.isEmpty else { return nil }
@@ -408,7 +408,7 @@ private func checkMP3Details() {
     } else {
         check(false, "the MP3 opens with a note of its details")
     }
-    // A second opinion: the older part of macOS that reads sound files, which is not the part Dotkit asks.
+    // A second opinion: the older part of macOS that reads sound files, which is not the part Dotbelt asks.
     let second = older(made)
     print("     the system's other reader says: \(second.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))")
     check(second["title"] == "Low Tide" && second["artist"] == "Mara Quill" && second["album"] == "Harbour Lights" && second["genre"] == "Sea Shanty"
