@@ -2,17 +2,19 @@
 
 99 small tools for the Mac in one app. Free and open source.
 
+**[Download Dotbelt](https://github.com/ysrdevs/dotbelt/releases/latest)** · [dotbelt.app](https://dotbelt.app)
+
 ![The first page](docs/home.png)
 
 ![Organise Pages](docs/organise-pages.png)
 
 ![Keyboard Test](docs/keyboard-test.png)
 
-- Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key. Two tools use the internet, and only for what they are named after: Web Page to PDF loads the page you ask for, and Speed Test runs the network test that comes with macOS. The app itself asks GitHub once a day which version is the newest, and that is all it asks.
+- Everything happens on your Mac. Your files are never uploaded. There is no account, no tracking and no licence key. Two tools use the internet, and only for what they are named after: Web Page to PDF loads the page you ask for, and Speed Test runs the network test that comes with macOS. The app itself asks GitHub once a day which version is the newest, and that is all it asks.
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotbelt` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
 - The tools download and install nothing. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
-Needs macOS 14 or later, on a Mac with Apple silicon.
+Needs macOS 14 or later, on a Mac with Apple silicon. Open the download, drag Dotbelt to Applications, and open it. It is signed and notarized.
 
 ## The tools
 
