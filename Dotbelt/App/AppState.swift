@@ -72,6 +72,11 @@ final class AppState: ObservableObject {
         return session
     }
 
+    /// A file tool that is in the middle of a job, if one is.
+    var working: FileTool? {
+        fileSessions.values.first { $0.fraction != nil }?.tool
+    }
+
     func text(_ tool: TextTool) -> TextSession {
         if let session = textSessions[tool.info.id] { return session }
         let session = TextSession(tool: tool)

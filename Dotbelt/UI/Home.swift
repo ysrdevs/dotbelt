@@ -3,6 +3,7 @@ import SwiftUI
 /// The first page: a display, a search box, and every tool on its shelf.
 struct Home: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var updates = Updates.shared
     @FocusState private var searching: Bool
     @State private var targeted = false
 
@@ -33,6 +34,9 @@ struct Home: View {
             ShelfTabs(picked: $state.shelf, pool: pool)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
+                    // A newer version, when one is known. It keeps out of the way of a search nobody
+                    // interrupted to ask about it.
+                    if updates.shown, updates.asked || !state.looking { UpdateCard(updates: updates) }
                     if shown.isEmpty {
                         Text(nothing(typed))
                             .font(.system(size: 14))

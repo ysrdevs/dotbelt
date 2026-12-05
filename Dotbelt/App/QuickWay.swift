@@ -116,6 +116,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     /// Opens the window: on a tool, or on the first page when given none.
     var open: (String?) -> Void = { _ in }
     var settings: () -> Void = {}
+    /// Looks for a new version and shows the answer.
+    var updates: () -> Void = {}
     /// Takes files dropped on the icon.
     var drop: ([URL]) -> Void = { _ in }
     /// The tools used lately, to list in the menu.
@@ -172,6 +174,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate, NSWindowDelegate {
             }
         }
         menu.addItem(.separator())
+        let look = menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        look.target = self
         let set = menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         set.target = self
         menu.addItem(withTitle: "Quit \(Look.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -180,6 +184,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     @objc private func openHome() { open(nil) }
     @objc private func openTool(_ sender: NSMenuItem) { open(sender.representedObject as? String) }
     @objc private func openSettings() { settings() }
+    @objc private func checkForUpdates() { updates() }
 
     // Files dragged over the icon.
     @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

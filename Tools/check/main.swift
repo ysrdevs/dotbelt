@@ -7,6 +7,10 @@
 //   swiftc -O -D ONLY_IMAGES Dotbelt/Core/Kit/*.swift Dotbelt/Core/Images/*.swift \
 //     Tools/check/Support.swift Tools/check/ImagesChecks.swift Tools/check/main.swift -o /tmp/dotbelt-check-images
 //
+// The checks of updates alone (Tools/check/UpdateChecks.swift) need Kit and Update:
+//   swiftc -O -D ONLY_UPDATE Dotbelt/Core/Kit/*.swift Dotbelt/Core/Update/*.swift \
+//     Tools/check/Support.swift Tools/check/UpdateChecks.swift Tools/check/main.swift -o /tmp/dotbelt-check-update
+//
 // The folder given is emptied first. Nothing outside it is written, and nothing goes to the Trash.
 
 import Foundation
@@ -46,6 +50,8 @@ checkLock()
 checkApps()
 #elseif ONLY_CODECS
 checkCodecs()
+#elseif ONLY_UPDATE
+checkUpdate()
 #else
 checkKit()
 checkImages()
@@ -60,6 +66,7 @@ checkGIF()
 checkLock()
 checkApps()
 checkCodecs()
+checkUpdate()
 section("Catalog")
 check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
 check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")

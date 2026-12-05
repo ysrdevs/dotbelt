@@ -21,6 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(trial.isOn ? .accessory : .regular)
         buildMenu()
         trial.prepare(state)
+        // New versions: the daily look, which a trial run leaves out, and the card on the first page.
+        Updates.shared.bringUp = { [weak self] in
+            guard let self else { return }
+            if self.trial.isOn { self.window?.orderBack(nil) } else { self.present() }
+        }
+        Updates.shared.start(state)
 
         // The window is made at its size first and given its contents after, so they are laid out once.
         let window = NSWindow(
@@ -68,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.present()
             }
             quick.bar.settings = { [weak self] in self?.openSettings(nil) }
+            quick.bar.updates = { [weak self] in self?.checkForUpdates(nil) }
             quick.bar.drop = { [weak self] urls in
                 self?.state.hold(urls)
                 self?.present()
@@ -123,11 +130,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         present()
     }
 
+    /// Check for Updates…: asks now, and shows the answer on the first page whatever it is.
+    @objc func checkForUpdates(_ sender: Any?) {
+        Updates.shared.check()
+    }
+
     /// A recording under way, of the screen or of sound, is finished off before the app goes, so that its file plays.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard RecordModel.shared.isRecording || RecordAudioModel.shared.isRecording else { return .terminateNow }
         RecordModel.shared.finish { RecordAudioModel.shared.finish { NSApp.reply(toApplicationShouldTerminate: true) } }
         return .terminateLater
+    }
+
+    /// A new version that was fetched and checked while a tool was working goes in on the way out, so the
+    /// next start is the new one.
+    func applicationWillTerminate(_ notification: Notification) {
+        Updates.shared.model.finishOnQuit()
     }
 
     /// Files dropped on the app's icon are held on the home page until a tool is picked.
@@ -164,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let app = NSMenu()
         app.addItem(withTitle: "About \(Look.name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let updates = app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
+        updates.target = self
         app.addItem(.separator())
         let settings = app.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         settings.target = self
@@ -266,6 +286,18 @@ struct Root: View {
 ///   DOTBELT_STOP=1              with DOTBELT_PART: press Stop at that point instead, and take the picture after
 ///   DOTBELT_DEMO=1              show made-up apps and login items instead of this Mac's own
 ///   DOTBELT_PICK=<name>         choose an app in Uninstall Apps, or open an item in Login Items
+///
+/// For new versions (a trial run never asks GitHub by itself; none of these asks it either):
+///
+///   DOTBELT_UPDATE_DEMO=<state> show the update card and the Settings row in a made-up state: available, long,
+///                               downloading, checking, ready, restarting, failed, byhand, newest, looking,
+///                               unreachable. Nothing is asked and nothing can be installed
+///   DOTBELT_UPDATE_FEED=<file or url>  read the newest release from there instead of GitHub; a feed in a file
+///                               may name a disk image in a file. What may be installed is still decided by
+///                               the signature. A trial run reads a feed from a file only
+///   DOTBELT_UPDATE_AUTO=1       with a made-up feed: press Install as well
+///   DOTBELT_UPDATE_TEST_IMAGE=<dmg>  for the check program (Tools/check): install from this disk image, on
+///                               made-up copies in its own folder, instead of an image it makes itself
 struct Trial {
     private let env = ProcessInfo.processInfo.environment
 

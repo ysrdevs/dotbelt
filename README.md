@@ -8,9 +8,9 @@
 
 ![Keyboard Test](docs/keyboard-test.png)
 
-- Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key. One tool uses the internet, and only to load the page you ask for: Web Page to PDF.
+- Everything happens on your Mac. Nothing is uploaded. There is no account, no tracking and no licence key. Two tools use the internet, and only for what they are named after: Web Page to PDF loads the page you ask for, and Speed Test runs the network test that comes with macOS. The app itself asks GitHub once a day which version is the newest, and that is all it asks.
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotbelt` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
-- Nothing is downloaded or installed when you use it. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
+- The tools download and install nothing. Nearly everything is done with what macOS already has; MP3 and WebP, which macOS cannot write, are written by LAME and libwebp, which are built into the app.
 
 Needs macOS 14 or later, on a Mac with Apple silicon.
 
@@ -75,6 +75,14 @@ Dotbelt can serve the same 77 tools to apps that speak the Model Context Protoco
 
 Then ask in plain words: "compress the videos on my Desktop", "merge these PDFs". The work is done on your Mac. The tools that rename or remove things are not offered this way.
 
+## Updates
+
+Once a day Dotbelt asks GitHub for the latest release of this repository. That is one request, and it carries the app's name and version and nothing about you or your Mac. A newer version is shown on the first page with what is new in it, and nothing is downloaded until you press Install and Relaunch.
+
+The download is then checked before it is used: it has to be Dotbelt, signed by its developer, notarized by Apple and newer than the copy you have. Anything else is refused and your copy stays as it is. If a tool is in the middle of a job, the new version goes in when the job ends or when you quit.
+
+Looking can be switched off in Settings. Check for Updates is in the app's menu and in the menu bar icon's.
+
 ## What macOS will ask you
 
 - **Downloads folder:** the first time a tool saves a file.
@@ -125,6 +133,7 @@ A tool is one file. It says what it is called, what it takes and what settings i
 
 - `Dotbelt/Core/Kit`: what a tool is (`Tool.swift`), and how the dots are drawn (`DotArt.swift`, `DotFont.swift`)
 - `Dotbelt/Core/<shelf>`: the tools
+- `Dotbelt/Core/Update`: looking for a new version, checking the download and putting it in place
 - `Dotbelt/UI`: the window: first page, the two kinds of tool page, and the tools with a page of their own
 - `Dotbelt/App`: the app, the command (`Command.swift`) and the AI server (`Agents.swift`)
 - `Tools`: checks, a sheet of every icon, the icon bake, the app icon and packaging

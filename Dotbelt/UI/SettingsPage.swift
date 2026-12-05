@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The Settings page: how Dotbelt is reached, and where it puts new files.
+/// The Settings page: how Dotbelt is reached, where it puts new files, and how it stays up to date.
 struct SettingsPage: View {
     @ObservedObject var state: AppState
     @ObservedObject private var quick = QuickWay.shared
+    @ObservedObject private var updates = Updates.shared.model
     @State private var folder = Destination.label
 
     private let color: UInt32 = 0xE8E9EE
@@ -28,7 +29,7 @@ struct SettingsPage: View {
                     Text("Settings")
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(Ink.primary)
-                    Text("How you get to \(Look.name), and where it puts new files.")
+                    Text("How you get to \(Look.name), where it puts new files, and how it stays up to date.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Ink.secondary)
                 }
@@ -71,6 +72,10 @@ struct SettingsPage: View {
                 line
                 row("New files go to", folder) {
                     QuietButton(title: "Choose…", height: 30) { chooseFolder() }
+                }
+                line
+                row("Look for updates daily", updates.found()) {
+                    UpdateControls(updates: Updates.shared)
                 }
             }
             .panel()
