@@ -188,6 +188,8 @@ enum Noun {
         if all(.audio) { return one ? "audio file" : "audio files" }
         if all(.applicationBundle) { return one ? "app" : "apps" }
         if tool.takesFolders, kinds.isEmpty || kinds == [.folder] { return one ? "folder" : "folders" }
+        // Folders are taken as they are, among other things: neither "file" nor "folder" is right.
+        if tool.takesFolders { return one ? "item" : "items" }
         return one ? "file" : "files"
     }
 }

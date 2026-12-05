@@ -18,22 +18,28 @@ struct TextToolView: View {
                     DotDisplay(text: "Working", color: color, progress: moment.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6)
                 }
             } else {
-                DotDisplay(
-                    text: result.status.isEmpty ? (tool.slots.isEmpty ? tool.info.name : "Type or paste") : result.status,
-                    color: result.failed ? Look.bad : color
-                )
+                DotDisplay(text: result.status.isEmpty ? waiting : result.status, color: result.failed ? Look.bad : color)
             }
             HStack(alignment: .top, spacing: 14) {
-                if !tool.slots.isEmpty {
+                if tool.slots.count == 1, !tool.slots[0].tall {
+                    // One short line to type: it goes across the top, and the answer has the full width under it.
                     VStack(spacing: 14) {
-                        ForEach(tool.slots, id: \.key) { slot in
-                            self.slot(slot)
-                        }
+                        slot(tool.slots[0])
+                        output(result)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: tool.table ? 250 : .infinity, maxHeight: .infinity, alignment: .top)
+                } else {
+                    if !tool.slots.isEmpty {
+                        VStack(spacing: 14) {
+                            ForEach(tool.slots, id: \.key) { slot in
+                                self.slot(slot)
+                            }
+                        }
+                        .frame(maxWidth: tool.table ? 250 : .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    output(result)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                output(result)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !tool.options.isEmpty || tool.button != nil {
                     VStack(alignment: .leading, spacing: 16) {
                         if !tool.options.isEmpty {
@@ -54,6 +60,14 @@ struct TextToolView: View {
                 }
             }
         }
+    }
+
+    /// What the display says before there is an answer: what to do next.
+    private var waiting: String {
+        if tool.slots.isEmpty { return tool.info.name }
+        let typed = tool.slots.contains { !(session.input[$0.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if typed, let button = tool.button { return "Press \(button)" }
+        return "Type or paste"
     }
 
     private func binding(_ key: String) -> Binding<String> {
@@ -88,7 +102,7 @@ struct TextToolView: View {
                         }
                     }
             } else {
-                TextField("", text: text, prompt: Text(slot.prompt).foregroundColor(Color.white.opacity(0.26)))
+                TextField("", text: text, prompt: Text(slot.prompt).foregroundColor(Ink.faint))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(Ink.primary)

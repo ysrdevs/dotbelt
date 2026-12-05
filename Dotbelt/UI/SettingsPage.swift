@@ -123,8 +123,11 @@ struct SettingsPage: View {
             }
             Spacer(minLength: 12)
             control()
+                .fixedSize()
+                .layoutPriority(1)
         }
         .padding(.horizontal, 18)
+        .padding(.vertical, 10)
         .frame(minHeight: 68)
     }
 
@@ -155,6 +158,8 @@ struct KeyCap: View {
         Text(text)
             .font(.system(size: text.count > 1 ? 12 : 14, weight: .semibold))
             .foregroundStyle(Ink.primary)
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, text.count > 1 ? 10 : 0)
             .frame(minWidth: 30)
             .frame(height: 30)

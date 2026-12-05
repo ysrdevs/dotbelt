@@ -115,9 +115,9 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
         turn += 1
         let mine = turn, wantsCamera = !cameras.isEmpty, wantsMicrophone = !microphones.isEmpty
         phase = .asking
-        Self.ask(.video, wanted: wantsCamera) { camera in
+        Self.ask(.video, wanted: wantsCamera) { [weak self] camera in
             Self.ask(.audio, wanted: wantsMicrophone) { microphone in
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     guard let self, self.turn == mine else { return }
                     self.cameraRefused = wantsCamera && !camera
                     self.microphoneRefused = wantsMicrophone && !microphone

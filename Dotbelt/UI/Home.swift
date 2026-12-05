@@ -77,7 +77,10 @@ struct Home: View {
     /// The words on the display: the tool under the pointer, the files in hand, or the shelf in view.
     private func headline(_ pointed: Tool?, _ count: Int) -> String {
         if let pointed { return pointed.info.name }
-        if !state.held.isEmpty { return "\(state.held.count) \(state.held.count == 1 ? "file" : "files") · pick a tool" }
+        if !state.held.isEmpty {
+            let noun = state.held.contains { $0.isFolder && !$0.isPackage } ? "item" : "file"
+            return "\(state.held.count) \(noun)\(state.held.count == 1 ? "" : "s") · pick a tool"
+        }
         if targeted { return "Drop them anywhere" }
         if state.looking { return count == 0 ? "Nothing found" : "\(count) found" }
         if let shelf = state.shelf { return "\(shelf.name) · \(count) \(count == 1 ? "tool" : "tools")" }

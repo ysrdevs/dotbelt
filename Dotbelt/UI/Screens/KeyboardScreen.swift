@@ -176,7 +176,7 @@ final class KeyboardModel: ObservableObject {
         let window = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
         if let event = Self.event(.keyDown, 53, flags: 0), window?.performKeyEquivalent(with: event) == true { return }
         // No Back button answered: ask for the All Tools page the way the menu does.
-        let home = Selector(("goHome:"))
+        let home = NSSelectorFromString("goHome:")
         if !Self.trial, let delegate = NSApp.delegate, delegate.responds(to: home) { NSApp.sendAction(home, to: delegate, from: nil) }
     }
 

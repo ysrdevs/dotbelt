@@ -204,6 +204,8 @@ struct Thumbnail: View {
             .frame(width: 36, height: 36)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .task(id: url) {
+                // A small picture of a page of text is a white square; the file's icon says more.
+                guard let kind = UTType(filenameExtension: url.pathExtension), [UTType.image, .movie, .pdf].contains(where: { kind.conforms(to: $0) }) else { return }
                 let request = QLThumbnailGenerator.Request(
                     fileAt: url, size: CGSize(width: 36, height: 36), scale: 2, representationTypes: .thumbnail
                 )
@@ -268,22 +270,31 @@ struct FileRow: View {
         .onDrag { NSItemProvider(contentsOf: made?.output.file ?? item.url) ?? NSItemProvider() }
     }
 
-    /// The text a tool gave, when it is short enough to show in the row. Longer text is for copying.
+    /// The text a tool gave, when it is one line. A long line is cut in its middle; all of it is copied.
     private static func brief(_ output: Output) -> String {
         guard let text = output.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.contains("\n") else { return "" }
-        return output.note.isEmpty || text.count <= 80 ? text : ""
+        return text
+    }
+
+    /// Whether what was made is the same kind of thing as what it was made from, so their sizes are
+    /// worth showing side by side: a picture and a picture, but not a picture and the text read from it.
+    private static func alike(_ before: URL, _ after: URL?) -> Bool {
+        guard let after, let one = UTType(filenameExtension: before.pathExtension), let two = UTType(filenameExtension: after.pathExtension) else { return false }
+        return one == two || [UTType.image, .movie, .audio, .pdf].contains { one.conforms(to: $0) && two.conforms(to: $0) }
     }
 
     @ViewBuilder private var detail: some View {
         if let made, made.output.failed {
-            Text(made.output.note)
-                .font(.system(size: 11.5))
+            Text([made.output.note, FileRow.brief(made.output)].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Ink.bad)
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
         } else if let made {
             let note = made.output.note.isEmpty ? "" : " · " + made.output.note
             Text(made.bytes > 0
-                ? "\(Bytes.text(item.bytes)) → \(Bytes.text(made.bytes))\(note)"
+                ? (FileRow.alike(item.url, made.output.file) ? "\(Bytes.text(item.bytes)) → " : "") + "\(Bytes.text(made.bytes))\(note)"
                 : [made.output.note, FileRow.brief(made.output)].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Ink.secondary)
@@ -347,15 +358,16 @@ struct Change: View {
 
     var body: some View {
         if made.output.failed {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Ink.bad)
-        } else if let text = made.output.text {
-            SmallIcon(symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
+            HStack(spacing: 6) {
+                // What was found can still be copied when it is not what was hoped for.
+                if let text = made.output.text { copy(text) }
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.bad)
+                    .frame(width: 24, height: 24)
             }
-            .help("Copy")
+        } else if let text = made.output.text {
+            copy(text)
         } else if share > 0 {
             // Only a saving is worth a number, and only where saving is the point; a file that grew
             // or stayed much the same gets a tick.
@@ -367,6 +379,16 @@ struct Change: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(Color(hex: color))
         }
+    }
+}
+
+extension Change {
+    private func copy(_ text: String) -> some View {
+        SmallIcon(symbol: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        .help("Copy")
     }
 }
 
