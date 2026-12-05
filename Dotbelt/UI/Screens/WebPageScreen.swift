@@ -80,8 +80,8 @@ final class WebPageModel: ObservableObject {
         let folder = Destination.folder, paper = self.paper, margin = self.margin, began = Date()
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                try WebPDF.save(page: target, into: folder, paper: paper, margin: margin, progress: { [weak self] fraction in
-                    guard let self, self.flag === flag, self.isWorking else { return }
+                try WebPDF.save(page: target, into: folder, paper: paper, margin: margin, progress: { fraction in
+                    guard self.flag === flag, self.isWorking else { return }
                     self.phase = .working(fraction)
                 }, stopped: { flag.isSet })
             }

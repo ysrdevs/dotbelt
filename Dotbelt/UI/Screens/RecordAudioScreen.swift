@@ -123,8 +123,8 @@ final class RecordAudioModel: NSObject, ObservableObject, AVCaptureAudioDataOutp
             begin()
         case .notDetermined:
             phase = .asking
-            AVCaptureDevice.requestAccess(for: .audio) { allowed in
-                DispatchQueue.main.async { [weak self] in
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+                DispatchQueue.main.async {
                     guard let self, self.turn == mine else { return }
                     self.phase = .idle
                     self.refused = !allowed
