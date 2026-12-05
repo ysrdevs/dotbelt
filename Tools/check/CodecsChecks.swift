@@ -365,7 +365,8 @@ private func labelFLAC(_ plain: URL, as name: String, _ lines: [String]) -> URL?
         if head & 0x80 != 0 { break }
     }
     func four(_ value: Int) -> [UInt8] { (0..<4).map { UInt8((value >> ($0 * 8)) & 0xFF) } }
-    var comments = four(6) + Array("Dotbelt".utf8) + four(lines.count)
+    let vendor = Array("Dotbelt".utf8)
+    var comments = four(vendor.count) + vendor + four(lines.count)
     for line in lines { comments += four(line.utf8.count) + Array(line.utf8) }
     blocks.removeAll { $0.kind == 4 }
     guard !blocks.isEmpty else { return nil }
