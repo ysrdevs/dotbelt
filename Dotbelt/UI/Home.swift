@@ -61,7 +61,7 @@ struct Home: View {
         }
         .padding(.horizontal, 28)
         .onAppear { searching = true }
-        .onChange(of: state.focus) { _ in searching = true }
+        .onChange(of: state.focus) { _, _ in searching = true }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             Dropped.urls(from: providers) { state.hold($0) }
             return true
@@ -184,18 +184,21 @@ struct ToolTile: View {
                             .opacity(lit ? 1 : 0)
                     }
                 }
-                Spacer(minLength: 10)
+                // The words are placed from the top, so every name sits on the same line whether what
+                // is under it takes one line or two.
                 Text(info.name)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Ink.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
+                    .padding(.top, 14)
                 Text(info.summary)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Ink.secondary)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .padding(.top, 3)
+                Spacer(minLength: 0)
             }
             .padding(15)
             .frame(maxWidth: .infinity, alignment: .leading)
