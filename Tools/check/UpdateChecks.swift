@@ -906,6 +906,9 @@ private func librariesAreWhole(_ app: URL, like libraries: [URL]) -> Bool {
     }
 }
 
+/// The version of the app inside the image the installs use: the made-up one, or what a given image holds.
+private var imageVersion = "99.0"
+
 private func checkInstalls(_ home: URL, _ libraries: [URL]) {
     section("Updates: whole installs, on made-up copies")
     let fm = FileManager.default
@@ -1042,6 +1045,7 @@ private func checkInstalls(_ home: URL, _ libraries: [URL]) {
         check(staged.path.hasPrefix(home.path + "/") && fm.fileExists(atPath: mark.path), "the copy waits inside the scratch folder, and the installed one is not yet touched")
         check(said("/usr/bin/hdiutil", ["info"]).contains(home.path) == false, "the image is closed again by then")
         let newVersion = shortVersion(staged)
+        imageVersion = newVersion
         let newProgram = program(staged)
         try UpdateInstaller.swap(staged: staged, work: staging, destination: installed)
         check(!fm.fileExists(atPath: mark.path) && program(installed) == newProgram && !newProgram.isEmpty && shortVersion(installed) == newVersion, "the new copy takes the old one's place (version \(newVersion))")
@@ -1201,7 +1205,7 @@ private func waitingForWork(_ feedFile: URL, home: URL, rule: String, libraries:
             check(asked == 1 && restarted == nil && fm.fileExists(atPath: mark.path), "Restart Now first ends what is in the way, as quitting would")
             proceed?()
             settle(5) { restarted != nil }
-            check(restarted == installed && !fm.fileExists(atPath: mark.path) && model.phase == .restarting && shortVersion(installed) == "99.0" && UpdateInstaller.satisfies(installed, rule),
+            check(restarted == installed && !fm.fileExists(atPath: mark.path) && model.phase == .restarting && shortVersion(installed) == imageVersion && UpdateInstaller.satisfies(installed, rule),
                   "and then the new copy goes in and the app is started again")
             pause(0.3)
             check(asked == 1 && leftBehind().isEmpty, "once, and with nothing left waiting")
@@ -1210,12 +1214,12 @@ private func waitingForWork(_ feedFile: URL, home: URL, rule: String, libraries:
             check(restarted == nil && fm.fileExists(atPath: mark.path), "while the tool works on, the copy keeps waiting")
             inTheWay = nil
             settle(5) { restarted != nil }
-            check(restarted == installed && !fm.fileExists(atPath: mark.path) && model.phase == .restarting && asked == 0 && shortVersion(installed) == "99.0",
+            check(restarted == installed && !fm.fileExists(atPath: mark.path) && model.phase == .restarting && asked == 0 && shortVersion(installed) == imageVersion,
                   "when the work ends the new copy goes in by itself and the app is started again, with no question asked")
             check(librariesAreWhole(installed, like: libraries), "with its libraries")
         case "quit":
             model.finishOnQuit()
-            check(restarted == nil && !fm.fileExists(atPath: mark.path) && UpdateInstaller.satisfies(installed, rule) && shortVersion(installed) == "99.0", "quitting with a checked copy waiting puts it in place, with nothing started")
+            check(restarted == nil && !fm.fileExists(atPath: mark.path) && UpdateInstaller.satisfies(installed, rule) && shortVersion(installed) == imageVersion, "quitting with a checked copy waiting puts it in place, with nothing started")
             model.finishOnQuit()
             inTheWay = nil
             pause(0.4)
@@ -1281,7 +1285,7 @@ private func overTheWire(_ imagePath: String, home: URL, rule: String, libraries
     check(model.phase == .available && model.release?.size == Int64(image.count), "asked over the wire, the model finds the release")
     model.press(.install)
     settle(120) { restarted != nil || !model.busy }
-    check(restarted == installed && !fm.fileExists(atPath: mark.path) && shortVersion(installed) == "99.0" && UpdateInstaller.satisfies(installed, rule),
+    check(restarted == installed && !fm.fileExists(atPath: mark.path) && shortVersion(installed) == imageVersion && UpdateInstaller.satisfies(installed, rule),
           "downloaded over the wire, checked and put in place: the whole way (\(Bytes.text(Int64(image.count))), \(word(model.phase)) \(failure(model)))")
     check(furthest > 0, "with the download's progress shown on the way (as far as \(Int(furthest * 100))%)")
     check(server.requests.count == 2 && server.requests.allSatisfy { $0.contains("User-Agent: \(Look.name)/\(AppVersion.running)\r\n") }, "in two requests: the question and the download")
