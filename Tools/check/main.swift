@@ -15,6 +15,12 @@
 
 import Foundation
 
+// A second copy started by the Keep Awake checks does only that, before any folder is touched.
+#if ONLY_KIT || ONLY_IMAGES || ONLY_PDF || ONLY_MEDIA || ONLY_TEXT || ONLY_FILES || ONLY_DEVELOPER || ONLY_MAC || ONLY_GIF || ONLY_LOCK || ONLY_APPS || ONLY_CODECS || ONLY_UPDATE
+#else
+holdAwakeIfAsked()
+#endif
+
 scratch = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dotbelt-check-files").absoluteURL
 try? FileManager.default.removeItem(at: scratch)
 try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -71,6 +77,9 @@ section("Catalog")
 check(Set(Catalog.all.map(\.info.id)).count == Catalog.all.count, "no two tools share an id")
 check(Catalog.search("pdf merge").first?.info.id == "merge-pdf", "searching \"pdf merge\" finds Merge PDFs first")
 check(Catalog.search("zzzz").isEmpty, "searching nonsense finds nothing")
+check(Catalog.search("pomodoro").first?.info.id == "focus-timer" && Catalog.search("timer").first?.info.id == "focus-timer" && Catalog.search("countdown").first?.info.id == "focus-timer", "searching timer, countdown or pomodoro finds Focus Timer first")
+check(Catalog.search("caffeine").first?.info.id == "keep-awake" && Catalog.search("awake").first?.info.id == "keep-awake" && Catalog.search("webcam").first?.info.id == "camera-mic-check" && Catalog.search("in use").contains { $0.info.id == "camera-mic-check" }, "Keep Awake and Camera & Mic are found by what they are for")
+check(Catalog.all.count == 100 && Catalog.tools(in: .mac).count == 11, "there are 100 tools, 11 of them on the Mac shelf")
 let unbaked = Catalog.all.map(\.info.symbol).filter { DotIcons.cells[$0]?.count != DotIcons.size * DotIcons.size }
 if !unbaked.isEmpty { print("     not worked out: \(Set(unbaked).sorted().joined(separator: ", ")). Run Tools/bake.") }
 check(unbaked.isEmpty, "every tool's icon has been worked out ahead of time (Tools/bake)")

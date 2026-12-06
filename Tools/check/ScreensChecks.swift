@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.pwr_mgt
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -42,24 +43,202 @@ func checkScreens() {
         check(Shade(red: 1, green: 1, blue: 0.8).isLight && !blue.isLight, "it knows a light colour from a dark one")
     }
 
-    // Keep Awake
+    // Keep Awake. The Mac's own sleep settings are never touched: the checks make their own requests
+    // to stay awake, read that macOS has them, and withdraw them.
     do {
-        func asked() -> Bool {
-            let process = Process(), pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            process.arguments = ["-g", "assertions"]
-            process.standardOutput = pipe
-            try? process.run()
-            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            process.waitUntilExit()
-            return text.contains(Awake.reason)
-        }
         let awake = Awake()
-        check(!asked(), "nothing is keeping the Mac awake to begin with")
-        check(awake.start(minutes: 90, screen: true) && asked() && awake.on, "Keep Awake asks macOS to stay awake")
-        check(awake.remaining(at: Date()) == "1:30:00", "it counts down from an hour and a half")
+        check(Awake.request(Awake.reason) == nil, "this program is keeping nothing awake to begin with")
+        check(awake.start(minutes: 90, screen: true) && awake.on && awake.screen, "Keep Awake asks macOS to stay awake")
+        let timed = Awake.request(Awake.reason)
+        check(timed?.kind == "PreventUserIdleDisplaySleep" && timed?.seconds == 5400, "macOS has the request, for the screen as well, and is told its length too: \(timed.map { "\($0.kind), \(Int($0.seconds)) s" } ?? "none")")
+        check(Awake.printed().contains(Awake.reason), "and pmset lists it by name")
+        check(awake.remaining(at: Date()) == "1:30:00" && awake.headline() == "Awake · 1:30:00 left", "it counts down from an hour and a half")
         awake.stop()
-        check(!asked() && !awake.on && awake.remaining() == nil, "stopping it withdraws the request")
+        check(Awake.request(Awake.reason) == nil && !awake.on && awake.remaining() == nil && awake.headline() == "Sleeping as usual", "stopping it withdraws the request")
+
+        check(awake.start(minutes: nil, screen: false) && Awake.request(Awake.reason).map { $0.kind == "PreventUserIdleSystemSleep" && $0.seconds == 0 } == true && awake.until == nil && awake.headline() == "Awake until you stop it", "until it is stopped, it asks with no end, and leaves the screen free to sleep")
+        check(awake.start(seconds: 1.2, screen: true) && Awake.request(Awake.reason)?.seconds == 1.2 && awake.on, "starting again replaces the request before it")
+        let began = Date()
+        spin(3) { !awake.on }
+        let took = Date().timeIntervalSince(began)
+        check(!awake.on && took > 1 && took < 1.8 && Awake.request(Awake.reason) == nil && awake.ended == .time && awake.headline() == "Time is up · sleeping as usual", "a timed one ends by itself when it said it would (after \(String(format: "%.2f", took)) s of 1.2), and says so")
+
+        // While an app runs: the app here is a program started for the purpose, and stopped by its own number.
+        let guest = Process()
+        guest.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        guest.arguments = ["120"]
+        try? guest.run()
+        let visitor = Awake.Guest(pid: guest.processIdentifier, name: "Kilnframe")
+        check(Awake.runs(visitor.pid) && awake.start(while: visitor, screen: false) && awake.on && awake.guest == visitor && awake.ended == nil, "it can stay awake for as long as a chosen app is running")
+        check(Awake.request(Awake.reason).map { $0.seconds == 0 && $0.kind == "PreventUserIdleSystemSleep" } == true && awake.headline() == "Awake while Kilnframe runs" && awake.remaining() == nil, "that request has no end of its own, and the display names the app")
+        spin(0.4) { false }
+        check(awake.on && Awake.request(Awake.reason) != nil, "it holds while the app runs")
+        guest.terminate()
+        let quit = Date()
+        spin(3) { !awake.on }
+        check(!awake.on && awake.guest == nil && Awake.request(Awake.reason) == nil && awake.ended == .quit("Kilnframe") && awake.headline() == "Kilnframe quit · sleeping as usual", "the moment the app quits the request is withdrawn (\(Int(Date().timeIntervalSince(quit) * 1000)) ms), and the display says why")
+        guest.waitUntilExit()
+        check(!Awake.runs(visitor.pid) && !awake.start(while: visitor, screen: true) && !awake.on && Awake.request(Awake.reason) == nil, "an app that has already gone is refused, and nothing is asked")
+        check(!Awake.runs(0) && !Awake.runs(-1) && Awake.runs(getpid()), "a program is known to be running by its number")
+        awake.stop()
+        check(awake.ended == nil && awake.headline() == "Sleeping as usual", "stopping by hand clears the reason it last ended")
+
+        let other = Awake(reason: "\(Look.name) Check")
+        check(awake.start(minutes: 5, screen: true) && other.start(minutes: nil, screen: false) && Awake.request(Awake.reason)?.seconds == 300 && Awake.request(other.reason)?.seconds == 0, "two requests under different names stand side by side")
+        other.stop()
+        check(awake.on && Awake.request(Awake.reason) != nil && Awake.request(other.reason) == nil, "and stopping one leaves the other")
+        awake.stop()
+        do {
+            let passing = Awake(reason: "\(Look.name) Passing")
+            passing.start(minutes: nil, screen: false)
+            check(Awake.request("\(Look.name) Passing") != nil, "a request held by something that is then let go")
+        }
+        check(Awake.request("\(Look.name) Passing") == nil, "goes with it")
+
+        // When the program goes, its request goes. The program here is a second copy of this one, started
+        // for the purpose and stopped by its own number, as abruptly as a program can be.
+        do {
+            let reason = "\(Look.name) Check Copy", copy = Process(), pipe = Pipe()
+            copy.executableURL = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
+            copy.environment = ProcessInfo.processInfo.environment.merging([holdAwakeKey: reason]) { $1 }
+            copy.standardOutput = pipe
+            let started = (try? copy.run()) != nil
+            let said = started ? String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self) : ""
+            check(said.hasPrefix("held") && Awake.printed().contains(reason) && Awake.request(reason) == nil, "a second copy of this program keeps the Mac awake under its own name")
+            if started { kill(copy.processIdentifier, SIGKILL) }
+            let killed = Date()
+            copy.waitUntilExit()
+            spin(3) { !Awake.printed().contains(reason) }
+            check(started && !Awake.printed().contains(reason), "and when that copy is killed outright, macOS drops its request by itself (\(Int(Date().timeIntervalSince(killed) * 1000)) ms): keeping awake ends when the app does, however it ends")
+        }
+
+        awake.pose(guest: visitor)
+        check(awake.on && awake.guest == visitor && Awake.request(Awake.reason) == nil, "a state shown for a picture asks nothing of the Mac")
+        awake.pose(until: Date().addingTimeInterval(2832))
+        check(awake.headline() == "Awake · 47:12 left" && Awake.request(Awake.reason) == nil, "nor does a made-up countdown")
+        awake.pose(ended: .quit("Kilnframe"))
+        check(!awake.on && awake.headline() == "Kilnframe quit · sleeping as usual", "and the moment after an app has quit can be shown")
+        awake.stop()
+        check(!awake.on && Awake.request(Awake.reason) == nil, "leaving a made-up state withdraws nothing, as nothing was asked")
+
+        let listed = Awake.guests([
+            Awake.Guest(pid: 31, name: "Podlark"), Awake.Guest(pid: 12, name: "fernmail"), Awake.Guest(pid: 77, name: Look.name), Awake.Guest(pid: 40, name: "  "),
+            Awake.Guest(pid: 12, name: "fernmail"), Awake.Guest(pid: 9, name: "Brightdock"), Awake.Guest(pid: 55, name: "Podlark"), Awake.Guest(pid: 0, name: "Nobody"),
+        ], own: 77)
+        check(listed.map(\.name) == ["Brightdock", "fernmail", "Podlark", "Podlark"] && listed.map(\.pid) == [9, 12, 31, 55], "the apps to wait for are listed by name, each once, without \(Look.name) itself and without anything nameless")
+        check([0, 7, 59.6, 60, 2832, 3600, 5400, 86_399, -4].map(Awake.clock) == ["0:00", "0:07", "1:00", "1:00", "47:12", "1:00:00", "1:30:00", "23:59:59", "0:00"], "time left reads as a clock does")
+    }
+
+    // Focus Timer
+    do {
+        check([1, 5, 25, 45, 60, 90, 120].map { Countdown.name(minutes: $0) } == ["1 minute", "5 minutes", "25 minutes", "45 minutes", "1 hour", "1 hour 30", "2 hours"] && Countdown.lengths.contains(25) && Countdown.lengths == Countdown.lengths.sorted(), "lengths are worded plainly: 25 minutes, 1 hour, 1 hour 30")
+        check([1500, 1499.2, 1499, 59.99, 12.0000001, 11.9999999, 0.4, 0, -3, 5400].map(Countdown.clock) == ["25:00", "25:00", "24:59", "1:00", "0:12", "0:12", "0:01", "0:00", "0:00", "1:30:00"], "the clock shows a second until it is used up, and 0:00 only at the end")
+
+        let name = "\(Look.name) Check Timer"
+        let timer = Countdown(reason: name)
+        var rings = 0
+        timer.rang = { rings += 1 }
+        check(timer.phase == .idle && !timer.counting && timer.left() == 0 && timer.share() == 0 && timer.headline() == "Press start", "a timer that has not been started counts nothing")
+
+        timer.start(minutes: 25)
+        let now = Date()
+        func near(_ one: Double, _ other: Double, within: Double = 0.05) -> Bool { abs(one - other) <= within }
+        check(timer.phase == .running && timer.counting && timer.length == 1500 && near(timer.left(at: now), 1500) && near(timer.left(at: now.addingTimeInterval(60)), 1440) && timer.left(at: now.addingTimeInterval(4000)) == 0, "started, it counts down by the clock, and never under nothing")
+        check(timer.headline(at: now.addingTimeInterval(60.5)) == "Focus · 24:00 left" && near(timer.share(at: now.addingTimeInterval(750)), 0.5, within: 0.001) && Awake.request(name) == nil, "the display says how long is left, half the time is half the bar, and the Mac is not kept awake unless asked")
+        timer.pause()
+        let paused = timer.left()
+        check(timer.phase == .paused && timer.counting && timer.ends == nil && near(paused, 1500) && timer.left(at: now.addingTimeInterval(900)) == paused && timer.headline() == "Paused · 25:00 left", "paused, the time left stands still")
+        timer.pause()
+        timer.resume()
+        check(timer.phase == .running && timer.ends.map { near($0.timeIntervalSinceNow, paused) } == true && timer.length == 1500, "resumed, it goes on from where it stood")
+        timer.resume()
+        timer.reset()
+        check(timer.phase == .idle && timer.length == 0 && timer.ends == nil && timer.left() == 0 && rings == 0 && timer.finished == 0, "reset, it is back at the start and nothing rang")
+        timer.start(seconds: 0)
+        check(timer.phase == .idle, "a length of nothing does not start")
+
+        // One run to the end, for real: two and a half seconds, keeping the Mac awake meanwhile.
+        timer.start(seconds: 2.5, awake: true)
+        let began = Date()
+        let held = Awake.request(name)
+        check(timer.keepsAwake && held?.kind == "PreventUserIdleSystemSleep" && held.map { near($0.seconds, 2.5) } == true && Awake.request(Awake.reason) == nil, "asked to, it keeps the Mac awake under its own name, for its own length, apart from Keep Awake")
+        spin(0.5) { false }
+        timer.pause()
+        check(Awake.request(name) == nil && near(timer.left(), 2, within: 0.15), "while it is paused the Mac may sleep")
+        spin(0.7) { false }
+        check(timer.phase == .paused && rings == 0, "a paused timer does not run out")
+        timer.resume()
+        check(Awake.request(name).map { near($0.seconds, 2, within: 0.15) } == true, "resumed, the Mac is kept awake for what is left")
+        spin(4) { timer.phase == .done }
+        let took = Date().timeIntervalSince(began)
+        check(timer.phase == .done && rings == 1 && timer.finished == 1 && took > 3.1 && took < 3.8, "it runs out when it should, pause and all (\(String(format: "%.2f", took)) s for 2.5 s and a 0.7 s pause), and rings once")
+        check(Awake.request(name) == nil && timer.left() == 0 && timer.share() == 1 && timer.headline() == "Time is up" && !timer.counting, "at the end the Mac is let go and the display says time is up")
+        timer.start(seconds: 0.3)
+        spin(2) { timer.phase == .done }
+        check(rings == 2 && timer.finished == 2 && timer.length == 0.3, "started again after the end, it counts and rings again")
+        timer.start(seconds: 30, awake: true)
+        timer.reset()
+        check(Awake.request(name) == nil && timer.phase == .idle && timer.finished == 2, "resetting lets the Mac go at once, and what was finished stays counted")
+
+        timer.pose(.running, length: 1500, left: 1104, finished: 2)
+        check(timer.phase == .running && timer.headline() == "Focus · 18:24 left" && timer.left(at: Date().addingTimeInterval(500)) == 1104 && near(timer.share(), 0.264, within: 0.0001) && timer.finished == 2, "a moment shown for a picture stands still")
+        spin(0.3) { false }
+        check(rings == 2 && Awake.request(name) == nil, "and neither rings nor asks anything of the Mac")
+        timer.pose(.done, length: 1500, left: 0, finished: 3)
+        check(timer.headline() == "Time is up" && timer.share() == 1 && rings == 2, "the end can be shown without a ring")
+        timer.reset()
+        func words(_ id: String) -> [String] { ScreensShelf.tools.first { $0.info.id == id }?.info.words ?? [] }
+        check(Countdown.info.name == "Focus Timer" && ["pomodoro", "countdown", "break"].allSatisfy(words("focus-timer").contains), "Focus Timer can be looked for as a countdown or a pomodoro")
+        check(["caffeine", "sleep", "render"].allSatisfy(words("keep-awake").contains), "and Keep Awake by caffeine, sleep or render")
+    }
+
+    // Camera & Mic: who else is using them, on made-up programs and cameras
+    do {
+        let nothing = InUse.report(InUse.Reading(), own: 1)
+        check(nothing.hearing == "Not in use" && nothing.seeing == "Not in use" && !nothing.busy, "with nothing open, both are free")
+        let silent = InUse.report(InUse.Reading(listeners: nil, cameras: []), own: 1)
+        check(silent.microphone == nil && silent.hearing == "This macOS does not say" && !silent.busy, "where macOS keeps no list of listeners, the page says so instead of saying nobody")
+
+        let places: [pid_t: String] = [
+            501: "/Applications/Podlark.app/Contents/MacOS/Podlark",
+            502: "/Applications/Fernmail.app/Contents/Frameworks/Fernmail Framework.framework/Helpers/Fernmail Helper.app/Contents/MacOS/Fernmail Helper",
+            503: "/Applications/Fernmail.app/Contents/Frameworks/Fernmail Framework.framework/Helpers/Fernmail Helper (Renderer).app/Contents/MacOS/Fernmail Helper (Renderer)",
+            504: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+            505: "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd",
+            506: "/usr/local/libexec/tonewelld",
+            900: "/Applications/\(Look.name).app/Contents/MacOS/\(Look.name)",
+        ]
+        func listener(_ pid: pid_t, _ bundle: String = "") -> InUse.Listener { InUse.Listener(pid: pid, bundle: bundle) }
+        let one = InUse.report(InUse.Reading(listeners: [listener(900), listener(501, "com.example.podlark")]), own: 900) { places[$0] }
+        check(one.microphone == ["Podlark"] && one.hearing == "Podlark" && one.busy, "an app with the microphone open is named, and \(Look.name) itself is left out")
+        let helpers = InUse.names([listener(503), listener(502), listener(501)], own: 900) { places[$0] }
+        check(helpers == ["Fernmail", "Podlark"], "a helper deep inside an app is that app, named once however many helpers listen")
+        let system = InUse.names([listener(506), listener(505), listener(504, "com.apple.WebKit.GPU")], own: 900) { places[$0] }
+        check(system == ["A web page", "Siri", "tonewelld"], "the parts of macOS that listen for others get a plain name, and anything else its own")
+        let placeless = InUse.names([listener(610, "com.example.kilnframe"), listener(611), listener(612, "com.apple.WebKit.GPU")], own: 900) { _ in nil }
+        check(placeless == ["A web page", "kilnframe"], "a program whose place is unknown is called by the end of its identifier, and one with nothing to call it by is left out")
+        let many = InUse.report(InUse.Reading(listeners: [listener(501), listener(502), listener(504), listener(505), listener(506)]), own: 900) { places[$0] }
+        check(many.microphone?.count == 5 && many.hearing == "A web page, Fernmail and 3 more" && InUse.report(InUse.Reading(listeners: [listener(501), listener(502), listener(505)]), own: 900) { places[$0] }.hearing == "Fernmail, Podlark, Siri", "up to three are listed, and more are counted")
+        check(InUse.report(InUse.Reading(listeners: [listener(900)]), own: 900) { places[$0] }.hearing == "Not in use", "\(Look.name) alone listening is nobody else")
+
+        let desk = InUse.Camera(id: "cam-1", name: "Desk Camera"), lid = InUse.Camera(id: "cam-2", name: "Lid Camera")
+        let seen = [
+            InUse.report(InUse.Reading(cameras: []), own: 900, showing: "cam-1").camera,
+            InUse.report(InUse.Reading(cameras: [desk]), own: 900).camera,
+            InUse.report(InUse.Reading(cameras: [desk]), own: 900, showing: "cam-1").camera,
+            InUse.report(InUse.Reading(cameras: [desk, lid]), own: 900, showing: "cam-1").camera,
+            InUse.report(InUse.Reading(cameras: [lid]), own: 900, showing: "cam-1").camera,
+        ]
+        check(seen == [.off, .elsewhere, .here, .elsewhere, .elsewhere], "a camera that is on is another app's unless it is the one this check is showing")
+        let watched = InUse.report(InUse.Reading(cameras: [desk]), own: 900)
+        check(watched.seeing == "In use by another app" && watched.busy && InUse.report(InUse.Reading(cameras: [desk]), own: 900, showing: "cam-1").seeing == "In use by this check" && !InUse.report(InUse.Reading(cameras: [desk]), own: 900, showing: "cam-1").busy, "the page says a camera is in use, by another app or by this check, and never names an app it cannot know")
+        check(InUse.limit.contains("not which app"), "and says plainly what macOS does not tell")
+        check(InUse.app(inPath: "/Applications/Podlark.app/Contents/MacOS/Podlark") == "Podlark" && InUse.app(inPath: "/Users/x/Apps/Slate Jot.APP/Contents/MacOS/sj") == "Slate Jot" && InUse.app(inPath: "/usr/bin/afplay") == nil && InUse.app(inPath: "/tmp/.app/x") == nil && InUse.app(inPath: "") == nil, "an app is found in a path by its outermost .app folder")
+
+        // The real question, which opens nothing: this program has no microphone open, so it is not listed.
+        let real = InUse.read()
+        check(real.listeners?.contains { $0.pid == getpid() } != true && InUse.path(getpid())?.isEmpty == false && InUse.path(-5) == nil, "asking the Mac who is listening opens nothing: this program is not among them (\(real.listeners.map { "\($0.count) listening" } ?? "macOS keeps no list"), \(real.cameras.count) cameras on)")
+        check(["webcam", "in use", "privacy"].allSatisfy(Levels.info.words.contains), "Camera & Mic can be looked for by webcam, in use or privacy")
     }
 
     // Speed Test (what the test prints is read; the test itself is not run here)
@@ -1370,4 +1549,51 @@ private func checkAsking() {
         check(false, "a long document opens")
     }
     check((try? Data(contentsOf: file)) == before && before != nil, "the document it was given is unchanged")
+}
+
+// MARK: Keep Awake and Focus Timer
+
+/// Set for a second copy of the check program, which only keeps the Mac awake under the name given.
+let holdAwakeKey = "DOTBELT_CHECK_HOLD_AWAKE"
+
+/// What that second copy does: asks the Mac to stay awake, says so, and waits to be stopped. It goes
+/// by itself after a minute at the latest, and touches no files.
+func holdAwakeIfAsked() {
+    guard let reason = ProcessInfo.processInfo.environment[holdAwakeKey] else { return }
+    let awake = Awake(reason: reason)
+    print(awake.start(minutes: nil, screen: false) ? "held" : "refused")
+    fflush(stdout)
+    sleep(60)
+    exit(0)
+}
+
+/// Lets the main thread carry on with its own work, as it does in the app, until `done` or the time is up.
+private func spin(_ seconds: Double, until done: () -> Bool) {
+    let limit = Date().addingTimeInterval(seconds)
+    while !done(), Date() < limit { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+}
+
+private extension Awake {
+    /// This program's own request to stay awake under a name, as macOS has it: what kind it is, and
+    /// after how many seconds macOS will end it by itself (0 for never). Nil when there is none.
+    /// Other programs' requests are not looked at.
+    static func request(_ reason: String) -> (kind: String, seconds: Double)? {
+        var all: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&all) == kIOReturnSuccess, let held = all?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return nil }
+        guard let mine = held[NSNumber(value: getpid())]?.first(where: { $0["AssertName"] as? String == reason }) else { return nil }
+        let ends = mine["TimeoutAction"] as? String == "TimeoutActionRelease" ? (mine["TimeoutSeconds"] as? NSNumber)?.doubleValue ?? 0 : 0
+        return (mine["AssertType"] as? String ?? "", ends)
+    }
+
+    /// What `pmset -g assertions` prints.
+    static func printed() -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["-g", "assertions"]
+        process.standardOutput = pipe
+        try? process.run()
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return text
+    }
 }

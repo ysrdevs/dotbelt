@@ -4,8 +4,8 @@ import Foundation
 /// How loud a microphone hears something, and how that becomes lit dots.
 enum Levels {
     static let info = ToolInfo(
-        id: "camera-mic-check", name: "Camera & Mic", summary: "See yourself and your voice level before a call.",
-        group: .mac, symbol: "video.fill", words: ["webcam", "microphone", "meeting", "zoom", "facetime", "preview", "mirror", "audio", "check"]
+        id: "camera-mic-check", name: "Camera & Mic", summary: "See your camera and voice level, and who else is using them.",
+        group: .mac, symbol: "video.fill", words: ["webcam", "microphone", "meeting", "zoom", "facetime", "preview", "mirror", "audio", "check", "in use", "using", "indicator", "orange dot", "green dot", "privacy"]
     )
 
     /// The quietest sound the meter shows, in decibels below the loudest a microphone can report.

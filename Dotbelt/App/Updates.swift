@@ -135,6 +135,7 @@ final class Updates: ObservableObject {
         if RecordModel.shared.isRecording || RecordModel.shared.phase == .saving { return "The screen is being recorded." }
         if RecordAudioModel.shared.phase == .recording || RecordAudioModel.shared.phase == .saving { return "Sound is being recorded." }
         if Awake.shared.on { return "Keep Awake is on." }
+        if Countdown.shared.counting { return "Focus Timer is counting." }
         return nil
     }
 }

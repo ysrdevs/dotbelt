@@ -35,9 +35,10 @@ enum ScreensShelf {
         )),
         ScreenTool(info: Recorder.info),
         ScreenTool(info: ToolInfo(
-            id: "keep-awake", name: "Keep Awake", summary: "Stop this Mac from sleeping for as long as you choose.",
-            group: .mac, symbol: "cup.and.saucer.fill", words: ["caffeine", "sleep", "screen", "insomnia", "amphetamine"]
+            id: "keep-awake", name: "Keep Awake", summary: "Keep this Mac awake for a while, or while an app runs.",
+            group: .mac, symbol: "cup.and.saucer.fill", words: ["caffeine", "caffeinate", "sleep", "screen", "insomnia", "amphetamine", "render", "export", "download", "until"]
         )),
+        ScreenTool(info: Countdown.info),
         ScreenTool(info: ToolInfo(
             id: "speed-test", name: "Speed Test", summary: "Measure download, upload and delay with Apple's test.",
             group: .mac, symbol: "speedometer", words: ["internet", "network", "wifi", "bandwidth", "mbps", "ping"]

@@ -1,22 +1,36 @@
 import SwiftUI
 
-/// Keep Awake: one big switch, how long for, and whether the screen stays on too.
+/// Keep Awake: one big switch, how long for or for which app, and whether the screen stays on too.
+///
+/// A trial run asks nothing of the Mac and lists made-up apps. DOTBELT_AWAKE shows the page as it is
+/// at some moment: "timed" part of the way through an hour, "app" while it waits for an app, "quit"
+/// just after that app has gone.
 struct AwakeScreen: View {
     @ObservedObject private var awake = Awake.shared
-    @State private var minutes = "60"
+    @State private var length = "60"
     @State private var screen = true
+    @State private var apps: [Awake.Guest] = []
+    @State private var app = ""
     private let color = ToolGroup.mac.color
 
-    private let lengths = [("15", "15 minutes"), ("30", "30 minutes"), ("60", "1 hour"), ("120", "2 hours"), ("240", "4 hours"), ("0", "Until I stop it")]
+    private static let trial = ProcessInfo.processInfo.environment["DOTBELT_SHOT"] != nil
+    private static let pose = ProcessInfo.processInfo.environment["DOTBELT_AWAKE"] ?? ""
+    /// In a trial run the clock stands still, so a picture reads the same each time.
+    private static let still = Date()
+
+    private let lengths = [
+        ("15", "For 15 minutes"), ("30", "For 30 minutes"), ("60", "For 1 hour"), ("120", "For 2 hours"), ("240", "For 4 hours"),
+        ("0", "Until I stop it"), ("app", "While an app is running"),
+    ]
 
     var body: some View {
         VStack(spacing: 14) {
             if awake.on, awake.until != nil {
                 TimelineView(.periodic(from: .now, by: 1)) { moment in
-                    DotDisplay(text: "Awake · \(awake.remaining(at: moment.date) ?? "") left", color: color)
+                    DotDisplay(text: awake.headline(at: Self.trial ? Self.still : moment.date), color: color)
                 }
             } else {
-                DotDisplay(text: awake.on ? "Awake until you stop it" : "Sleeping as usual", color: awake.on ? color : 0xE8E9EE)
+                DotDisplay(text: awake.headline(), color: awake.on ? color : 0xE8E9EE)
             }
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -26,33 +40,101 @@ struct AwakeScreen: View {
                     DotIcon(symbol: "cup.and.saucer.fill", color: color, pitch: 6, glow: 1, rest: false)
                         .opacity(awake.on ? 1 : 0)
                 }
-                .padding(.bottom, 30)
-                VStack(alignment: .leading, spacing: 14) {
-                    ControlLabel(text: "Keep this Mac awake for")
-                    MenuPick(choices: lengths, value: $minutes)
+                .padding(.bottom, 26)
+                VStack(alignment: .leading, spacing: 12) {
+                    ControlLabel(text: "Keep this Mac awake")
+                    MenuPick(choices: lengths, value: $length)
+                    if length == "app" {
+                        if apps.isEmpty {
+                            Text("No other app is open")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Ink.faint)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: 34)
+                                .panel(radius: 11, fill: Color.black.opacity(0.4))
+                        } else {
+                            MenuPick(choices: apps.map { (String($0.pid), $0.name) }, value: $app)
+                        }
+                    }
                     Switch(label: "Keep the screen on too", isOn: $screen, tint: Color(hex: color))
+                        .padding(.top, 2)
                 }
                 .frame(width: 320)
                 .disabled(awake.on)
                 .opacity(awake.on ? 0.5 : 1)
-                .padding(.bottom, 22)
+                .padding(.bottom, 20)
                 if awake.on {
                     QuietButton(title: "Let it sleep") { awake.stop() }
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    MainButton(title: "Keep awake") { awake.start(minutes: Int(minutes).flatMap { $0 > 0 ? $0 : nil }, screen: screen) }
+                    MainButton(title: "Keep awake", enabled: length != "app" || chosen != nil) { start() }
                         .keyboardShortcut(.defaultAction)
                 }
-                Text("Nothing in System Settings is changed, and it ends when \(Look.name) quits.")
+                Text(length == "app" ? "It lets the Mac sleep again when the app quits, or when \(Look.name) does." : "Nothing in System Settings is changed, and it ends when \(Look.name) quits.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Ink.faint)
-                    .padding(.top, 22)
+                    .padding(.top, 20)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .panel()
         }
         .animation(.easeOut(duration: 0.25), value: awake.on)
+        .animation(.easeOut(duration: 0.18), value: length == "app")
+        .onAppear { arrive() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in look() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in look() }
+    }
+
+    /// The app picked in the menu, if it is still open.
+    private var chosen: Awake.Guest? {
+        apps.first { String($0.pid) == app }
+    }
+
+    private func start() {
+        guard !Self.trial else { return }
+        if length == "app" {
+            if let chosen { awake.start(while: chosen, screen: screen) }
+        } else {
+            awake.start(minutes: Int(length).flatMap { $0 > 0 ? $0 : nil }, screen: screen)
+        }
+    }
+
+    /// The page has come up: it shows what is already going on, if anything is.
+    private func arrive() {
+        look()
+        if Self.trial {
+            let made = apps.first { $0.name == "Kilnframe" }
+            switch Self.pose {
+            case "timed": awake.pose(until: Self.still.addingTimeInterval(47 * 60 + 12))
+            case "app": awake.pose(guest: made)
+            case "quit": awake.pose(ended: .quit(made?.name ?? ""))
+            default: break
+            }
+            if Self.pose == "app" || Self.pose == "quit" { app = made.map { String($0.pid) } ?? app }
+        }
+        if let guest = awake.guest {
+            length = "app"
+            app = String(guest.pid)
+        } else if awake.on, awake.until == nil {
+            length = "0"
+        } else if case .quit = awake.ended {
+            length = "app"
+        }
+        if awake.on { screen = awake.screen }
+    }
+
+    /// Lists the apps that are open, to choose one from. In a trial run they are made up.
+    private func look() {
+        if Self.trial {
+            apps = Awake.guests(["Brightdock", "Fernmail", "Kilnframe", "Pixelbarn", "Podlark", "Tallygrid"].enumerated().map { Awake.Guest(pid: pid_t(900 + $0.offset), name: $0.element) })
+        } else {
+            apps = Awake.guests(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map {
+                Awake.Guest(pid: $0.processIdentifier, name: $0.localizedName ?? "")
+            })
+        }
+        if chosen == nil { app = apps.first.map { String($0.pid) } ?? "" }
     }
 }
 

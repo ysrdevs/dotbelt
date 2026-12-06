@@ -53,6 +53,7 @@ enum Screens {
         case "batch-rename": RenameScreen()
         case "find-duplicates": DuplicatesScreen()
         case "keep-awake": AwakeScreen()
+        case "focus-timer": TimerScreen()
         case "speed-test": SpeedScreen()
         case "eject-disks": DisksScreen()
         case "disk-speed": DiskSpeedScreen()

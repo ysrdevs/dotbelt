@@ -1,6 +1,6 @@
 # Dotbelt
 
-99 small tools for the Mac in one app. Free and open source.
+100 small tools for the Mac in one app. Free and open source.
 
 **[Download Dotbelt](https://github.com/ysrdevs/dotbelt/releases/latest)** · [dotbelt.app](https://dotbelt.app)
 
@@ -9,6 +9,10 @@
 ![Organise Pages](docs/organise-pages.png)
 
 ![Keyboard Test](docs/keyboard-test.png)
+
+![Focus Timer](docs/focus-timer.png)
+
+![Camera & Mic](docs/camera-mic.png)
 
 - Everything happens on your Mac. Your files are never uploaded. There is no account, no tracking and no licence key. Two tools use the internet, and only for what they are named after: Web Page to PDF loads the page you ask for, and Speed Test runs the network test that comes with macOS. The app itself asks GitHub once a day which version is the newest, and that is all it asks.
 - Your originals are not changed. New files go into a folder you choose (`Downloads/Dotbelt` to begin with). The few tools that move or rename things say so on their page, and what they remove goes to the Trash.
@@ -28,11 +32,15 @@ Needs macOS 14 or later, on a Mac with Apple silicon. Open the download, drag Do
 
 **Files (8):** Zip, Unzip, Lock Folder, File Checksum, QR Code, Batch Rename, Find Duplicates, Large Files
 
-**Mac (10):** App Icons, Keep Awake, Speed Test, Disk Speed Test, Eject Disks, Keyboard Test, Display Test, Camera & Mic, Uninstall Apps, Login Items
+**Mac (11):** App Icons, Keep Awake, Focus Timer, Speed Test, Disk Speed Test, Eject Disks, Keyboard Test, Display Test, Camera & Mic, Uninstall Apps, Login Items
 
 **Developer (19):** JSON Formatter, XML Formatter, Diff Checker, Base64, URL Encode, Regex Tester, JWT Decoder, Timestamp Converter, Hash Generator, Password Generator, UUID Generator, CSV to JSON, YAML to JSON, Plist to JSON, Number Bases, Cron Explainer, Clean Links, Lorem Ipsum, Unicode Inspector
 
 Translate, Summarize and Ask a Document use the language models that come with macOS (Apple Intelligence, macOS 26 or later). They run on your Mac, and say so plainly where the Mac has no such model.
+
+Keep Awake holds the Mac awake for a set time, until you stop it, or for as long as an app you choose is running. Nothing in System Settings is changed, and it ends when Dotbelt quits. Focus Timer counts down and carries on while you use other tools.
+
+Camera & Mic also shows who else is using them, before you press Start. macOS names the apps that have a microphone open; for a camera it only says that one is on, not which app has it, and the page says so.
 
 ## Using it
 
@@ -149,6 +157,7 @@ A tool is one file. It says what it is called, what it takes and what settings i
 - Lock a PDF with an accent or an emoji in its password while printing or copying is switched off. The Mac's own PDF reader would not open it.
 - Write out speech in a language your Mac has no speech model for.
 - Record the screen on macOS 14. That needs macOS 15.
+- Say which app is using the camera. macOS tells an app only that a camera is on.
 
 ## Licence
 

@@ -147,6 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// A new version that was fetched and checked while a tool was working goes in on the way out, so the
     /// next start is the new one.
     func applicationWillTerminate(_ notification: Notification) {
+        // macOS drops a request to stay awake when its app goes; these are withdrawn by hand all the same.
+        Awake.shared.stop()
+        Countdown.shared.reset()
         Updates.shared.model.finishOnQuit()
     }
 
@@ -288,6 +291,8 @@ struct Root: View {
 ///   DOTBELT_STOP=1              with DOTBELT_PART: press Stop at that point instead, and take the picture after
 ///   DOTBELT_DEMO=1              show made-up apps and login items instead of this Mac's own
 ///   DOTBELT_PICK=<name>         choose an app in Uninstall Apps, or open an item in Login Items
+///   DOTBELT_AWAKE=<state>       show Keep Awake as it is at some moment: timed, app, quit (made-up apps)
+///   DOTBELT_TIMER=<state>       show Focus Timer as it is at some moment: running, paused, done
 ///
 /// For new versions (a trial run never asks GitHub by itself; none of these asks it either):
 ///

@@ -4,8 +4,12 @@ import SwiftUI
 /// The camera and the microphone while the Camera & Mic page is showing.
 ///
 /// A trial run never touches either and never asks to use them: it shows a drawn figure where the
-/// picture goes, made-up names in the menus and a made-up level. DOTBELT_CAMERA=idle shows the page
-/// as it is before Start, and DOTBELT_CAMERA=off as it is when access has been refused.
+/// picture goes, made-up names in the menus, a made-up level and a made-up app using the microphone.
+/// DOTBELT_CAMERA=idle shows the page as it is before Start, and DOTBELT_CAMERA=off as it is when
+/// access has been refused.
+///
+/// While the page is showing it also says who else has a microphone or a camera open. That is read
+/// from macOS, which opens nothing and asks nothing.
 final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     static let shared = CameraModel()
     static let trial = ProcessInfo.processInfo.environment["DOTBELT_SHOT"] != nil
@@ -37,6 +41,8 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
     @Published private(set) var peak = Levels.floor
     /// The picture's width over its height.
     @Published private(set) var shape = 16.0 / 9
+    /// Who else has a microphone or a camera open at this moment.
+    @Published private(set) var inUse = InUse.Report()
 
     /// The window the page is in, so that closing it stops everything.
     weak var window: NSWindow?
@@ -56,11 +62,21 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
     /// True once the camera or the microphone has been switched on at all.
     private var used = false
     private var watchers: [NSObjectProtocol] = []
+    /// Asks who is using what, twice a second while the page can be seen.
+    private var looking: Timer?
+    private let asking = DispatchQueue(label: "in use", qos: .utility)
+    private var askingNow = false
 
     /// The page has come up. Nothing is switched on and nothing is asked: that waits for Start.
     func open() {
         if Self.trial { return standIn() }
         refresh()
+        look()
+        if looking == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.look() }
+            RunLoop.main.add(timer, forMode: .common)
+            looking = timer
+        }
         guard watchers.isEmpty else { return }
         let center = NotificationCenter.default
         func watch(_ name: Notification.Name, _ then: @escaping (Notification) -> Void) {
@@ -87,6 +103,8 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
     /// The page has gone.
     func close() {
         stop()
+        looking?.invalidate()
+        looking = nil
         watchers.forEach(NotificationCenter.default.removeObserver)
         watchers = []
     }
@@ -106,6 +124,21 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
         }
         if !microphones.contains(where: { $0.0 == microphone }) {
             microphone = AVCaptureDevice.default(for: .audio)?.uniqueID ?? microphones.first?.0 ?? ""
+        }
+    }
+
+    /// Reads who has a microphone or a camera open. Not while the window is out of sight, and never
+    /// two readings at once.
+    private func look() {
+        guard !askingNow, window?.occlusionState.contains(.visible) != false else { return }
+        askingNow = true
+        let showing = phase == .live && seeing ? camera : nil
+        asking.async {
+            let report = InUse.report(InUse.read(), showing: showing)
+            DispatchQueue.main.async {
+                self.askingNow = false
+                if self.looking != nil, self.inUse != report { self.inUse = report }
+            }
         }
     }
 
@@ -231,6 +264,7 @@ final class CameraModel: NSObject, ObservableObject, AVCaptureAudioDataOutputSam
         microphones = [("1", "MacBook Pro Microphone"), ("2", "Studio Display Microphone")]
         camera = "1"
         microphone = "1"
+        inUse = InUse.Report(microphone: ["Podlark"], camera: Self.pose == "live" ? .here : .elsewhere)
         switch Self.pose {
         case "idle":
             break
@@ -271,6 +305,7 @@ struct CameraScreen: View {
                 VStack(spacing: 16) {
                     picture
                     LevelMeter(level: model.level, peak: model.peak, live: model.hearing, color: color)
+                    inUse
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -352,6 +387,40 @@ struct CameraScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Who else has the microphone or a camera, under the meter: it is there before Start is pressed,
+    /// since reading it switches nothing on.
+    private var inUse: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Heading(text: "In use now")
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
+                using("Microphone", model.inUse.hearing, on: model.inUse.microphone?.isEmpty == false)
+                using("Camera", model.inUse.seeing, on: model.inUse.camera == .elsewhere)
+            }
+            Text(InUse.limit)
+                .font(.system(size: 11))
+                .foregroundStyle(Ink.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// One answer of who is using what: a light that is on when another app has it, and the answer.
+    private func using(_ what: String, _ answer: String, on: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Circle()
+                .fill(on ? Color(hex: color) : Color.white.opacity(0.14))
+                .frame(width: 7, height: 7)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 0.5 }
+            ControlLabel(text: what)
+            Text(answer)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(on ? Ink.primary : Ink.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// A menu when there is more than one to choose from, and otherwise just the name.
