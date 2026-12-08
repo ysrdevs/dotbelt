@@ -46,7 +46,7 @@ Camera & Mic also shows who else is using them, before you press Start. macOS na
 
 Pick a shelf from the tabs, or type to search. Drop files on a tool, or drop them anywhere on the first page and pick from the tools that take them. Return opens the first match, Esc goes back, and ⌘1 to ⌘8 switch shelves. A tool keeps your files and settings while you use another, works on several files at once, and shows each result as soon as that file is done.
 
-Press ⌃⌥Space anywhere to bring Dotbelt up, type a tool's name and press Return. Dotbelt also sits in the menu bar, where its icon lists the tools you used last and takes files dropped on it. The shortcut, the menu bar icon and opening at login are in Settings (⌘,).
+Press ⌃⌥B (Control-Option-B) anywhere to bring Dotbelt up, type a tool's name and press Return. Dotbelt also sits in the menu bar, where its icon lists the tools you used last and takes files dropped on it. The shortcut, the menu bar icon and opening at login are in Settings (⌘,).
 
 ### From Terminal
 

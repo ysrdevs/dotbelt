@@ -11,8 +11,8 @@ struct Shortcut: Equatable, Codable {
     /// What the key is called, such as "Space" or "K".
     var name: String
 
-    /// Control, Option and Space.
-    static let usual = Shortcut(key: UInt32(kVK_Space), marks: UInt32(controlKey | optionKey), name: "Space")
+    /// Control, Option and B.
+    static let usual = Shortcut(key: UInt32(kVK_ANSI_B), marks: UInt32(controlKey | optionKey), name: "B")
 
     /// The keys one by one, as they are drawn on a keyboard: ⌃ ⌥ ⇧ ⌘ and then the key itself.
     var caps: [String] {
